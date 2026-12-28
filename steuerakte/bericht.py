@@ -89,7 +89,7 @@ def anonym_kennung(w: str) -> str:
 def schritt(text: str) -> None:
     """text nennt nur den Arbeitsschritt, nie einen Belegnamen."""
     schritte.append((time.time(), text))
-    del schritte[:-25]
+    del schritte[:-40]
 
 
 def haengt() -> bool:

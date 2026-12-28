@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import bericht, kategorien
 from .erkennen import ENDUNGEN
-from .portal import _ENDUNG, PortalFehler, auswahl_finden, einstellungen, merken, ziel_finden
+from .portal import _ENDUNG, PortalFehler, _eng, auswahl_finden, einstellungen, merken, stufen_von, ziel_finden
 
 ORDNER = Path(__file__).resolve().parent.parent / "edge_erweiterung"
 WARTEN = 10.0
@@ -347,22 +347,103 @@ class Erweiterung:
 
     # --- Verschieben ---
 
+    def _listen(self) -> list[tuple[int, list[dict]]]:
+        """Die Texte, die erst seit „Verschieben“ zu sehen sind: zuerst nur das Fenster über der Seite, dann alles Neue."""
+        aus = []
+        for r in self.ruf("texte"):
+            neu = [t for t in r["wert"] if t["neu"]]
+            for teil in ([t for t in neu if t["schwebt"]], neu):
+                if teil and (r["rahmen"], teil) not in aus:
+                    aus.append((r["rahmen"], teil))
+        return aus
+
+    def _suchen(self, k: kategorien.Kategorie, wer: str) -> tuple[int, dict] | None:
+        for rahmen, texte in self._listen():
+            if ziel := ziel_finden(texte, k, wer):
+                return rahmen, ziel
+        return None
+
+    def _aufklappen(self, stufe: str) -> bool:
+        """Klickt die eine Überschrift an, die so heißt oder, bei gekürzten Namen, so anfängt."""
+        for rahmen, texte in self._listen():
+            for passt in (lambda e: e == stufe, lambda e: len(stufe) > 12 and e.startswith(stufe)):
+                koepfe = [t for t in texte if passt(_eng(t["text"]))]
+                if len(koepfe) == 1:
+                    self.ruf("waehlen", koepfe[0]["nr"], koepfe[0]["text"], rahmen=rahmen)
+                    time.sleep(0.8)
+                    return True
+        return False
+
+    def _ziel(self, k: kategorien.Kategorie, wer: str) -> tuple[int, dict] | None:
+        """Sucht den Bereich und öffnet dafür, wenn nötig, das Auswahlfeld und zugeklappte Überschriften."""
+        if fund := self._bis(lambda: self._suchen(k, wer), 5):
+            return fund
+        stufen = stufen_von(k, wer)
+        if not any(_eng(t["text"]).startswith(stufen[0]) for _, texte in self._listen() for t in texte) and self.ruf("auswahlfeld_auf"):
+            bericht.schritt("Auswahlfeld geöffnet")
+            if fund := self._bis(lambda: self._suchen(k, wer), 2):
+                return fund
+        for stufe in stufen[:-1]:
+            if not self._aufklappen(stufe):
+                break
+            bericht.schritt("Überschrift aufgeklappt")
+            if fund := self._bis(lambda: self._suchen(k, wer), 2):
+                return fund
+        return None
+
+    def _warum(self, k: kategorien.Kategorie, wer: str) -> str:
+        """Grund für den Menschen, Einzelheiten ohne Namen für den Fehlerbericht."""
+        stufen = stufen_von(k, wer)
+        alle = [t for r in self.ruf("texte") for t in r["wert"]]
+        neu = [t for t in alle if t["neu"]]
+        bericht.schritt(f"Texte: {len(alle)}, neu {len(neu)}, davon im Fenster {sum(t['schwebt'] for t in neu)}")
+        treffer = [sum(s in _eng(t["text"]) for t in neu) for s in stufen]
+        bericht.schritt(f"Treffer je Stufe: {treffer}")
+        for t in [t for t in alle if any(s in _eng(t["text"]) for s in stufen)][:15]:
+            bericht.schritt(f"  {'neu' if t['neu'] else 'alt'}{' Fenster' if t['schwebt'] else ''}: {bericht.anonym(t['text'])}")
+        if not neu:
+            return "Die Liste „Verschieben“ ist nicht aufgegangen."
+        if not treffer[0]:
+            return "Der Bereich steht nicht in der Liste „Verschieben“."
+        if len(stufen) == 3 and not treffer[1]:
+            return "Was bei „Gehört zu“ steht, gibt es in ADDISON so nicht. Bitte über „Ändern“ aus der Auswahl wählen."
+        if not treffer[-1]:
+            return "Der Unterordner steht nicht in der Liste „Verschieben“."
+        return "Der Bereich ist in der Liste „Verschieben“ nicht eindeutig zu finden."
+
     def auswahl(self, namen: list[str]) -> dict[str, list[str]]:
         """Öffnet bei einem Beleg die Liste „Verschieben“, liest Kinder, Konten und Objekte und bricht wieder ab."""
         name = next((n for n in namen if namen.count(n) == 1), None)
         if not name:
             return {}
+        self.ruf("merke")
         self._menue(name, "Verschieben")
         bericht.schritt("Auswahl aus der Liste „Verschieben“ lesen")
         try:
-            def lesen():
-                return next((r["wert"] for r in self.ruf("texte") if ziel_finden(r["wert"], kategorien.NACH_SCHLUESSEL["spenden"], "")), None)
-
-            if not self._bis(lesen, 8):
-                bericht.schreiben("Liste „Verschieben“ nicht erkannt", seiten=self.pages)
+            spenden = kategorien.NACH_SCHLUESSEL["spenden"]
+            if not self._ziel(spenden, ""):
+                bericht.schreiben(self._warum(spenden, ""), seiten=self.pages)
                 return {}
             time.sleep(0.7)  # falls noch Zeilen nachgeladen werden
-            fund = auswahl_finden(lesen() or [])
+
+            def lesen() -> dict[str, list[str]]:
+                funde = [auswahl_finden(texte) for _, texte in self._listen()]
+                return max(funde, key=lambda f: sum(map(len, f.values())), default={})
+
+            fund = lesen()
+            for je in ("kind", "konto", "objekt"):  # zugeklappte Bereiche: öffnen, dann stehen die Namen darunter
+                if fund.get(je):
+                    continue
+                k = next(k for k in kategorien.ALLE if k.je == je)
+                vorher = {t["text"] for _, texte in self._listen() for t in texte}
+                if not self._aufklappen(_eng(k.bereich)):
+                    continue
+                neue = list(dict.fromkeys(t["text"] for _, texte in self._listen() for t in texte if t["text"] not in vorher))
+                fund = {**fund, **{j: w for j, w in lesen().items() if w}}
+                if not fund.get(je):
+                    fest = {_eng(x.split("|")[0]) for q in kategorien.ALLE for x in (q.bereich, q.punkt) if x}
+                    if neue and not any(_eng(n).startswith(tuple(fest)) for n in neue):
+                        fund[je] = [n for n in neue if len(_eng(n)) > 1 and not re.search(r"(?i)hinzufügen", n)]
         finally:
             self._abbrechen()
         bericht.schritt("Gefunden: " + ", ".join(f"{len(w)} {je}" for je, w in fund.items()))
@@ -371,20 +452,15 @@ class Erweiterung:
         return fund
 
     def verschieben(self, name: str, k: kategorien.Kategorie, wer: str) -> None:
+        self.ruf("merke")
         self._menue(name, "Verschieben")
         bericht.schritt("Verschieben: Bereich suchen")
-
-        def suchen():
-            for r in self.ruf("texte"):
-                if ziel := ziel_finden(r["wert"], k, wer):
-                    return r["rahmen"], ziel
-            return None
-
-        fund = self._bis(suchen, 6)
+        fund = self._ziel(k, wer)
         if not fund:
+            grund = self._warum(k, wer)
             bericht.schreiben(f"Bereich nicht gefunden: {k.schluessel}", seiten=self.pages)
             self._abbrechen()
-            raise PortalFehler("Der Bereich ist in der Liste „Verschieben“ nicht eindeutig zu finden.")
+            raise PortalFehler(grund)
         rahmen, ziel = fund
         if not self.ruf("waehlen", ziel["nr"], ziel["text"], rahmen=rahmen):
             self._abbrechen()

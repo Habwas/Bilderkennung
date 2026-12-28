@@ -11,7 +11,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import sync_playwright
 
 from steuerakte import bericht, erweiterung, kategorien, portal
-from testdaten.test_portal import server  # noqa: F401
+from testdaten.test_portal import ZIELE, server  # noqa: F401
 
 
 # Macht den Nachbau schwieriger: Belege und Menü gekapselt, Symbol als Text im Menü, Menü öffnet schon beim Drücken
@@ -20,6 +20,10 @@ SCHWER = '''() => {
   wirt.attachShadow({mode: 'open'}).append(m);
   const mw = document.createElement('app-menue'), menu_ = document.getElementById('menu'); menu_.replaceWith(mw);
   mw.attachShadow({mode: 'open'}).innerHTML = '<style>.menu{display:none}.auf{display:block}</style>'; mw.shadowRoot.append(menu_); menu_.removeAttribute('role');
+  // Die Bereiche stehen auch auf der Seite selbst, und das Fenster ist nicht als Dialog gekennzeichnet
+  document.getElementById('dlg').removeAttribute('role');
+  const seite = document.createElement('aside'); document.body.append(seite);
+  for (const z of ZIELE) { const d = document.createElement('div'); d.textContent = z.join(': '); seite.append(d); }
   const klick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () { fetch(this.href).then(r => r.blob()).then(b => { this.href = URL.createObjectURL(b); klick.call(this); URL.revokeObjectURL(this.href); }); };
   const f = document.createElement('iframe'); f.src = 'https://fremd.invalid/'; f.width = 400; f.height = 300; document.body.append(f);
@@ -94,11 +98,46 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
     assert "fehler" not in ergebnis, ergebnis
     assert ergebnis.get("gefragt", False) == (art == "schwer")
     assert ergebnis["namen"] == ["IMG_1.pdf", "Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"] and ergebnis["datei"] == b"%PDF"
-    assert "->Sonderausgaben/Spenden und Mitgliedsbeiträge" in log and "nicht eindeutig" in ergebnis["unbekannt"]
+    assert "->Sonderausgaben/Spenden und Mitgliedsbeiträge" in log and "Gehört zu" in ergebnis["unbekannt"]
     assert {x for x in log if not x.startswith("->")} == {"Herunterladen", "Verschieben"}
     # Es ist nie eine Datei entstanden, also hat Edge auch nichts für Adobe
     assert not geladen and not list((tmp_path / "laden").glob("*")) and ergebnis["rest_downloads"] == []
     assert ergebnis["auswahl"] == {"kind": ["Lena", "Paul"], "konto": ["ING 1", "DKB"], "objekt": ["Weg 7"]}
     text = bericht.DATEI.read_text("utf-8", "replace")
-    assert "Bereich nicht gefunden" in text and "role=dialog" in text.replace('"', "") and "Scan (3)" not in text
+    assert "Bereich nicht gefunden" in text and 'id="dlg"' in text and "Scan (3)" not in text
     assert ergebnis["rest"] == ["Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"]
+
+
+def test_zugeklappt(monkeypatch):
+    """Bereiche und Namen zeigen ihren Inhalt erst nach einem Klick."""
+    monkeypatch.setattr(erweiterung.time, "sleep", lambda s: None)
+    monkeypatch.setattr(erweiterung.bericht, "schreiben", lambda *a, **k: None)
+    e = erweiterung.Erweiterung.__new__(erweiterung.Erweiterung)
+    e._bis = lambda frage, sekunden=0: frage()
+    e._menue = lambda name, punkt: offen.clear()
+    offen: set[tuple] = set()
+
+    def zeilen() -> list[tuple]:
+        aus: list[tuple] = []
+        for z in ZIELE:
+            for i in range(1, len(z) + 1):
+                if z[:i] not in aus and (i == 1 or z[: i - 1] in offen):
+                    aus.append(z[:i])
+        return aus
+
+    def ruf(name, *werte, rahmen=None):
+        if name == "texte":
+            return [{"rahmen": 0, "wert": [{"nr": 0, "text": "Kinder", "neu": False, "schwebt": False},
+                                           *({"nr": i, "text": z[-1], "neu": True, "schwebt": False} for i, z in enumerate(zeilen(), 1))]}]
+        if name == "waehlen":
+            offen.add(zeilen()[werte[0] - 1])
+        return [{"rahmen": 0, "wert": True}]
+
+    e.ruf = ruf
+    assert e.auswahl(["a.pdf"]) == {"kind": ["Lena", "Paul"], "konto": ["ING 1", "DKB"], "objekt": ["Weg 7"]}
+    offen.clear()
+    for schluessel, wer in (("kind_betreuung", "Paul"), ("spenden", ""), ("arbeit_werbungskosten", "ehegatte")):
+        offen.clear()
+        k = kategorien.NACH_SCHLUESSEL[schluessel]
+        _, ziel = e._ziel(k, wer)
+        assert zeilen()[ziel["nr"] - 1] == kategorien.pfad(k, wer)

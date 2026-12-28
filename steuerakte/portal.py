@@ -84,7 +84,17 @@ _TEXTE = r"""
 
 
 def _eng(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text or "").lower()
+    text = re.sub(r"\(\d+\)\s*$", "", text or "")  # Anzahl der Belege hinter dem Namen
+    return re.sub(r"[\W_]+", "", text).lower()
+
+
+def stufen_von(k: kategorien.Kategorie, wer: str) -> list[str]:
+    """Bereich, Name und Unterordner in vergleichbarer Form. Hinter „|“ ist der Name geraten und zählt nicht."""
+    if k.je == "person":
+        teile = [(kategorien.EHEGATTE if wer == "ehegatte" else kategorien.PFLICHTIG)[k.bereich], k.punkt]
+    else:
+        teile = [k.bereich, wer, k.punkt]
+    return [_eng(s.split("|")[0]) for s in teile if s]
 
 
 def ziel_finden(texte: list[dict], k: kategorien.Kategorie, wer: str) -> dict | None:
@@ -92,11 +102,7 @@ def ziel_finden(texte: list[dict], k: kategorien.Kategorie, wer: str) -> dict | 
 
     Zwei Formen: alles in einer Zeile („Sonderausgaben: Spenden …“) oder Überschrift und darunter die Unterordner.
     """
-    if k.je == "person":
-        stufen = [(kategorien.EHEGATTE if wer == "ehegatte" else kategorien.PFLICHTIG)[k.bereich], k.punkt]
-    else:
-        stufen = [k.bereich, wer, k.punkt]
-    stufen = [_eng(s.split("|")[0]) for s in stufen if s]  # hinter „|“ ist geraten
+    stufen = stufen_von(k, wer)
     zeilen = [(t, _eng(t["text"])) for t in texte]
 
     def in_einer(eng: str) -> bool:

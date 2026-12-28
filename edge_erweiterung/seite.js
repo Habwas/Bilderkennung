@@ -1,7 +1,7 @@
 // Kleine, sofort fertige Handgriffe in der Seite. Gewartet und entschieden wird im Programm.
 // Rückgabe null heißt: in diesem Rahmen gibt es das nicht.
-if (window.__steuerakteStand !== '1.1') {
-  window.__steuerakteStand = '1.1';
+if (window.__steuerakteStand !== '1.4') {
+  window.__steuerakteStand = '1.4';
   const ERLAUBT = ['Verschieben', 'Herunterladen'];  // nichts anderes wird je in einem Menü angeklickt
   const ENDUNG = /\.(pdf|jpe?g|png|tiff?|bmp|webp|heic)$/i;
   const eng = t => (t || '').replace(/\s+/g, ' ').trim();
@@ -75,7 +75,22 @@ if (window.__steuerakteStand !== '1.1') {
   };
   for (const n of ['pointerdown', 'click']) window.addEventListener(n, merken, true);
 
+  // Was vor dem Klick auf „Verschieben“ schon zu sehen war, gehört zur Seite und nicht zur Liste
+  let schonDa = new Set();
+  const schwebt = (e, merk) => {  // liegt in einem Fenster über der Seite
+    if (!e || e === document.body) return false;
+    if (!merk.has(e)) merk.set(e, /dialog/.test(e.getAttribute('role') || '') || e.tagName === 'DIALOG' || getComputedStyle(e).position === 'fixed' || schwebt(eltern(e), merk));
+    return merk.get(e);
+  };
+
   window.__steuerakte = {
+    merke: () => { schonDa = new Set(alle('*')); return true; },
+    // Manche Listen klappen erst nach einem Klick in das Auswahlfeld auf
+    auswahlfeld_auf: () => {
+      const f = alle('[role=combobox],[aria-haspopup=listbox],[aria-haspopup=tree]').filter(e => !schonDa.has(e) && e.getAttribute('aria-expanded') !== 'true');
+      if (f.length !== 1) return null;
+      klick(f[0]); return true;
+    },
     // Kleiner Hinweis oben in der Seite, stört keine Klicks; leer = weg
     hinweis: text => {
       if (window !== window.top) return null;
@@ -128,14 +143,14 @@ if (window.__steuerakteStand !== '1.1') {
     schliessen: () => { const b = knoepfe(/^(Schließen|Zurück|Abbrechen|close)$/i).pop(); if (!b) return null; klick(b); return true; },
     escape: () => { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, composed: true})); return true; },
     texte: () => {
-      const w = alle('[role=dialog],[role=alertdialog],dialog[open],.modal,[aria-modal=true]').pop() || document.body, aus = [];
+      const aus = [], merk = new Map();
       tief('[data-sa-nr]').forEach(e => e.removeAttribute('data-sa-nr'));
-      for (const e of tief('*', w)) {
+      for (const e of tief('*', document.body)) {
         if (e.id === 'steuerakte-hinweis') continue;
         const option = e.tagName === 'OPTION';
         if (!option && (!da(e) || /^(SCRIPT|STYLE|SELECT)$/.test(e.tagName))) continue;
         const t = eng([...e.childNodes].filter(k => k.nodeType === 3).map(k => k.data).join(' '));
-        if (t) { e.setAttribute('data-sa-nr', aus.length + 1); aus.push({nr: aus.length + 1, text: t}); }
+        if (t) { e.setAttribute('data-sa-nr', aus.length + 1); aus.push({nr: aus.length + 1, text: t, neu: !schonDa.has(option ? e.closest('select') : e), schwebt: schwebt(e, merk)}); }
       }
       return aus.length ? aus : null;
     },
@@ -146,7 +161,7 @@ if (window.__steuerakteStand !== '1.1') {
       else klick(e);
       return true;
     },
-    verschieben_knopf: () => { const b = knoepfe(/^Verschieben$/).pop(); if (!b) return null; klick(b); return true; },
+    verschieben_knopf: () => { const b = knoepfe(/^Verschieben$/).filter(e => !schonDa.has(e)).pop(); if (!b) return null; klick(b); return true; },
     abbrechen: () => { const b = knoepfe(/^Abbrechen$/).pop(); if (!b) return null; klick(b); return true; },
     aufbau: () => {
       const kurz = (e) => {
