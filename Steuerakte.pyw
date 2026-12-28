@@ -47,6 +47,7 @@ class Fenster(ttk.Window):
     def __init__(self):
         super().__init__(title="Steuerakte sortieren", themename="flatly", size=(1200, 680), minsize=(850, 450))
         self.post: queue.Queue = queue.Queue()
+        self.personen: dict[str, str] = {}  # gelesener Name -> "" oder "ehegatte", nur für diese Liste
         self.stopp = threading.Event()
         self.laeuft = False
         self.eintraege: dict[str, dict] = {}  # Zeile -> {"v": Vorschlag, "name": str, "geprueft": bool}
@@ -175,7 +176,7 @@ class Fenster(ttk.Window):
             return
         self.liste.delete(*self.liste.get_children())
         self.eintraege.clear()
-        self.gelesen_fuer, self.m = m.name or "Ohne Mandant", m
+        self.gelesen_fuer, self.m, self.personen = m.name or "Ohne Mandant", m, {}
         self.stopp.clear()
         self.schalten(True)
         self.balken.configure(maximum=len(dateien), value=0)
@@ -208,7 +209,7 @@ class Fenster(ttk.Window):
             self.portal_belege.put(("ende",))
         self.liste.delete(*self.liste.get_children())
         self.eintraege.clear()
-        self.gelesen_fuer, self.m = m.name or "Ohne Mandant", m
+        self.gelesen_fuer, self.m, self.personen = m.name or "Ohne Mandant", m, {}
         self.stopp.clear()
         self.schalten(True)
         self.portal_belege = queue.Queue()
@@ -581,7 +582,9 @@ class Fenster(ttk.Window):
             moeglich, frei = auswahl(k), k.je != "person"
             titel, mit, ohne = FRAGEN[k.je]
             frage.configure(text=titel)
-            hinweis.configure(text=(f"{mit} Fehlt der Name, kannst du ihn auch eintippen." if frei else mit) if moeglich else ohne)
+            gelesen = v.gelesen.get(k.je, "")
+            im_beleg = f"Im Beleg steht: „{gelesen}“.\n" if gelesen else "Im Beleg war dazu nichts sicher zu lesen.\n"
+            hinweis.configure(text=im_beleg + ((f"{mit} Fehlt der Name, kannst du ihn auch eintippen." if frei else mit) if moeglich else ohne))
             frage.grid(row=2, column=0, sticky="w", padx=(0, 10), pady=4)
             wer.grid(row=2, column=1, pady=4)
             hinweis.grid(row=3, column=1, sticky="w")
@@ -590,8 +593,10 @@ class Fenster(ttk.Window):
             offen = not frei and any("Ehegatte?" in h for h in v.hinweise) and not e["geprueft"] or frei and v.wer == "ehegatte"
             gleiche_art = (alt := kategorien.NACH_SCHLUESSEL.get(v.kategorie)) is not None and alt.je == k.je
             wer.set("" if offen or not gleiche_art else next((t for t, w in moeglich.items() if w == v.wer), v.wer if frei else ""))
-            if frei and not wer.get() and len(moeglich) == 1:
-                wer.set(next(iter(moeglich)))
+            if frei and not wer.get():  # erst der Beleg, dann das Einzige, was es gibt
+                wer.set((erkennen.beste(list(moeglich), gelesen) if moeglich else gelesen) or (next(iter(moeglich)) if len(moeglich) == 1 else ""))
+            elif not wer.get() and (gemerkt := self.personen.get(erkennen.normal(gelesen))) is not None:
+                wer.set(next(t for t, w in moeglich.items() if w == gemerkt))
 
         if k := kategorien.NACH_SCHLUESSEL.get(v.kategorie):
             bereich.set(lesbar(k))
@@ -609,6 +614,8 @@ class Fenster(ttk.Window):
                 return
             if k.je in FELD and gehoert not in moeglich:  # beim nächsten Beleg steht der Name zur Auswahl
                 self.m = replace(self.m, **{FELD[k.je]: [*getattr(self.m, FELD[k.je]), gehoert]})
+            if k.je == "person" and v.gelesen.get("person"):  # derselbe Name ist beim nächsten Beleg schon ausgewählt
+                self.personen[erkennen.normal(v.gelesen["person"])] = moeglich[gehoert]
             v.kategorie, v.wer = k.schluessel, moeglich.get(gehoert, gehoert if k.je and k.je != "person" else "")
             e.update(name=ablage.sauber(name.get()), geprueft=True)
             self.zeigen(zeile)

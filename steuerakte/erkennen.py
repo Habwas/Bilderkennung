@@ -40,6 +40,9 @@ Nie der Empfänger.
 - datum: Datum des Dokuments als TT.MM.JJJJ, genau wie es im Text steht, sonst leer
 - jahr: Steuerjahr, für das es gilt, vierstellig, sonst leer
 - person: Name des Menschen, um den es geht (Arbeitnehmer, Rentner, betreutes Kind), sonst leer
+- kind: Name des Kindes, wenn es um ein Kind geht, sonst leer
+- konto: bei Banken und Depots der Name der Bank und die Konto- oder Depotnummer, genau wie im Text, sonst leer
+- objekt: bei Vermietung Straße und Hausnummer der vermieteten Immobilie, genau wie im Text, sonst leer
 - mehrere: true nur, wenn mehrere voneinander unabhängige Dokumente im Text stehen
 - bereich: der passende Schlüssel aus der Liste. "unklar", wenn keiner sicher passt.
 
@@ -61,6 +64,7 @@ class Vorschlag:
     datum: date | None = None
     jahr: str = ""
     hinweise: list[str] = field(default_factory=list)
+    gelesen: dict[str, str] = field(default_factory=dict)  # was im Beleg zu person, kind, konto und objekt steht
 
     @property
     def sicher(self) -> bool:
@@ -126,11 +130,11 @@ class Ki:
     def einordnen(self, text: str) -> dict:
         liste = "\n".join(f"- {k.schluessel}: {k.bereich} / {kategorien.ganz(k.punkt)} ({k.hilfe})" for k in kategorien.ALLE)
         schema = {"type": "object", "properties": {
-            **{n: {"type": "string"} for n in ("art", "absender", "datum", "jahr", "person")},
+            **{n: {"type": "string"} for n in ("art", "absender", "datum", "jahr", "person", "kind", "konto", "objekt")},
             "mehrere": {"type": "boolean"},
             "bereich": {"type": "string", "enum": [*kategorien.NACH_SCHLUESSEL, kategorien.UNKLAR]}},
-            "required": ["art", "absender", "datum", "jahr", "person", "mehrere", "bereich"]}
-        roh = self._chat(model=MODELL, think=False, format=schema, options={"temperature": 0, "num_ctx": 8192, "num_predict": 300},
+            "required": ["art", "absender", "datum", "jahr", "person", "kind", "konto", "objekt", "mehrere", "bereich"]}
+        roh = self._chat(model=MODELL, think=False, format=schema, options={"temperature": 0, "num_ctx": 8192, "num_predict": 400},
                          messages=[{"role": "system", "content": _FRAGE + liste}, {"role": "user", "content": text[:MAX_TEXT]}])
         try:
             antwort = json.loads(roh)
@@ -209,9 +213,21 @@ def zuordnen(k: kategorien.Kategorie, m: Mandant, text: str, person: str, absend
     return "", f"{was} nicht eindeutig" if treffer else f"{was} nicht bekannt"
 
 
+def beste(auswahl: list[str], gelesen: str) -> str:
+    """Der Eintrag, der dem Gelesenen am nächsten kommt, z. B. „Paul“ zu „Paul Mustermann“. Bei Gleichstand keiner."""
+    allgemein = {"depot", "konto", "girokonto", "tagesgeld", "festgeld", "bank"}
+    worte = set(_woerter(gelesen)) - allgemein
+    punkte = sorted(((len(worte & set(_woerter(x))), x) for x in auswahl), reverse=True)
+    if not punkte or not punkte[0][0] or len(punkte) > 1 and punkte[0][0] == punkte[1][0]:
+        return ""
+    return punkte[0][1]
+
+
 def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
-    a = {n: " ".join(str(antwort.get(n) or "").split()) for n in ("art", "absender", "datum", "jahr", "person", "bereich")}
+    a = {n: " ".join(str(antwort.get(n) or "").split()) for n in ("art", "absender", "datum", "jahr", "person", "kind", "konto", "objekt", "bereich")}
     v = Vorschlag(datei, art=a["art"][:60])
+    # Nur was wirklich im Beleg steht, die KI darf nichts dazuerfinden
+    v.gelesen = {je: a[je][:80] for je in ("person", "kind", "konto", "objekt") if a[je] and _steht_da(a[je], text)}
     k = kategorien.NACH_SCHLUESSEL.get(a["bereich"])
     if k:
         v.kategorie = k.schluessel
@@ -220,7 +236,11 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
         if k.je:
             v.wer, hinweis = zuordnen(k, m, text, a["person"], a["absender"])
             if hinweis:
-                v.hinweise.append(hinweis)
+                gelesen = v.gelesen.get(k.je, "")
+                auswahl = {"kind": m.kinder, "konto": m.konten, "objekt": m.objekte}.get(k.je, [])
+                if k.je != "person" and gelesen:  # Vorschlag aus dem Beleg, ein Mensch bestätigt ihn
+                    v.wer = beste(auswahl, gelesen) if auswahl else gelesen
+                v.hinweise.append(f"{hinweis}: bitte „{v.wer}“ bestätigen" if v.wer else hinweis)
     else:
         v.hinweise.append("Bereich unklar")
     if set(_woerter(a["absender"])) & set(normal(text).split()):

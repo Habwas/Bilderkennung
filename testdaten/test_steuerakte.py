@@ -111,6 +111,16 @@ def test_fenster_aendern(monkeypatch, tmp_path):
         assert d["frage"].cget("text") == "Für welches Kind?" and list(d["wer"].cget("values")) == ["Lena", "Paul"] and d["wer"].get() == ""
         d["fertig"]()
         assert "Für welches Kind?" in meldungen[-1]
+        v.gelesen = {"kind": "Paul Mustermann", "konto": "ING-DiBa 4711", "person": "Erika Mustermann"}
+        waehle("kind_betreuung")
+        assert d["wer"].get() == "Paul" and "Paul Mustermann" in d["hinweis"].cget("text")
+        waehle("kapital_ertraege")
+        assert d["wer"].get() == "ING-DiBa 4711"  # aus ADDISON nichts bekannt: Vorschlag aus dem Beleg
+        waehle("arbeit_einnahmen")
+        f.personen["erika mustermann"] = "ehegatte"
+        d["wechsel"]()
+        assert d["wer"].get() == modul.EHEGATTE
+        f.personen.clear()
         waehle("arbeit_einnahmen")
         assert len(d["wer"].cget("values")) == 2 and d["wer"].get() == ""
         waehle("kapital_ertraege")
@@ -120,3 +130,13 @@ def test_fenster_aendern(monkeypatch, tmp_path):
         assert (v.kategorie, v.wer, f.m.konten) == ("kapital_ertraege", "ING 1", ["ING 1"])
     finally:
         f.destroy()
+
+
+def test_vorschlag_aus_beleg():
+    text = "Kita Sonnenschein\nKind: Paul Mustermann\nBetreuungskosten"
+    antwort = {"art": "Kita-Beiträge", "absender": "Kita Sonnenschein", "kind": "Paul Mustermann", "konto": "Erfundene Bank 1", "bereich": "kind_betreuung"}
+    ohne = erkennen.deuten(Path("a.pdf"), antwort, text, Mandant())
+    assert ohne.wer == "Paul Mustermann" and not ohne.sicher and ohne.gelesen == {"kind": "Paul Mustermann"}
+    mit = erkennen.deuten(Path("a.pdf"), antwort, text, Mandant(kinder=["Lena Sophie Mustermann", "Paul Anton Mustermann"]))
+    assert mit.wer == "Paul Anton Mustermann" and not mit.sicher
+    assert erkennen.beste(["Lena Mustermann", "Paul Mustermann"], "Familie Mustermann") == ""
