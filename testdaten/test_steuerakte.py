@@ -47,6 +47,14 @@ def test_kind_konto_person():
     assert "Mandant oder Ehegatte?" in deuten("DRK Familie Mustermann", bereich="arbeit_einnahmen").hinweise
 
 
+def test_ohne_mandant():
+    def v(bereich):
+        return erkennen.deuten(Path("x.pdf"), {"art": "Beleg", "absender": "DRK", "datum": "05.04.2023", "bereich": bereich},
+                               "DRK 05.04.2023", Mandant())
+    assert v("spenden").sicher
+    assert not v("arbeit_einnahmen").sicher and not v("kind_betreuung").sicher and not v("kapital_ertraege").sicher
+
+
 def test_kategorien_eindeutig():
     assert len(kategorien.NACH_SCHLUESSEL) == len(kategorien.ALLE)
     assert len({kategorien.pfad(k, "x") for k in kategorien.ALLE}) == len(kategorien.ALLE)

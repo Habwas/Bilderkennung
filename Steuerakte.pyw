@@ -22,6 +22,8 @@ def lesbar(k: kategorien.Kategorie) -> str:
     return " / ".join(t for t in (k.bereich, kategorien.ganz(k.punkt)) if t)
 
 
+OHNE = "(ohne Mandant)"
+PFLICHTIG, EHEGATTE = "Steuerpflichtige Person", "Ehegatte / Lebenspartner"
 NAMEN = {lesbar(k): k.schluessel for k in kategorien.ALLE}
 
 
@@ -52,7 +54,7 @@ class Fenster(ttk.Window):
         self.abbruch = ttk.Button(oben, text="Anhalten", command=self.anhalten, state="disabled")
         self.abbruch.pack(side="left", padx=3)
 
-        self.status = tk.StringVar(value="Mandant wählen oder anlegen, dann auf Start klicken.")
+        self.status = tk.StringVar(value="Auf Start klicken. Einen Mandanten anzulegen ist nicht nötig, hilft aber bei Kindern, Konten und Objekten.")
         ttk.Label(self, textvariable=self.status, padding=(10, 0)).pack(fill="x")
         self.balken = ttk.Progressbar(self)
         self.balken.pack(fill="x", padx=10, pady=6)
@@ -91,9 +93,9 @@ class Fenster(ttk.Window):
 
     def mandanten_laden(self, name: str = "") -> None:
         self.mandanten = {m.name: m for m in mandant.alle()}
-        self.wahl.configure(values=list(self.mandanten))
-        if name in self.mandanten:
-            self.wahl.set(name)
+        self.wahl.configure(values=[OHNE, *self.mandanten])
+        if name in self.mandanten or not self.wahl.get():
+            self.wahl.set(name or OHNE)
 
     def mandant_bearbeiten(self) -> None:
         if m := self.mandanten.get(self.wahl.get()):
@@ -147,17 +149,14 @@ class Fenster(ttk.Window):
         self.lesen([Path(d) for d in filedialog.askopenfilenames(title="Dateien des Mandanten")])
 
     def lesen(self, dateien: list[Path]) -> None:
-        m = self.mandanten.get(self.wahl.get())
+        m = self.mandanten.get(self.wahl.get()) or mandant.Mandant()
         if not dateien:
-            return
-        if not m:
-            messagebox.showinfo("Mandant", "Bitte zuerst einen Mandanten wählen oder anlegen.")
             return
         if self.eintraege and not messagebox.askyesno("Neu lesen", "Die jetzige Liste wird geleert. Weiter?"):
             return
         self.liste.delete(*self.liste.get_children())
         self.eintraege.clear()
-        self.gelesen_fuer = m.name
+        self.gelesen_fuer, self.m = m.name or "Ohne Mandant", m
         self.stopp.clear()
         self.schalten(True)
         self.balken.configure(maximum=len(dateien), value=0)
@@ -166,10 +165,7 @@ class Fenster(ttk.Window):
     # --- ADDISON Direkt ---
 
     def start(self) -> None:
-        m = self.mandanten.get(self.wahl.get())
-        if not m:
-            messagebox.showinfo("Mandant", "Bitte zuerst einen Mandanten wählen oder über „Neu“ anlegen.")
-            return
+        m = self.mandanten.get(self.wahl.get()) or mandant.Mandant()
         if self.eintraege and not messagebox.askyesno("Start", "Die jetzige Liste wird geleert. Weiter?"):
             return
         try:
@@ -192,7 +188,7 @@ class Fenster(ttk.Window):
             self.portal_belege.put(("ende",))
         self.liste.delete(*self.liste.get_children())
         self.eintraege.clear()
-        self.gelesen_fuer = m.name
+        self.gelesen_fuer, self.m = m.name or "Ohne Mandant", m
         self.stopp.clear()
         self.schalten(True)
         self.portal_belege = queue.Queue()
@@ -210,7 +206,7 @@ class Fenster(ttk.Window):
             try:
                 p = portal.Portal(adresse)
                 self.post.put(("frage", (auftraege, "Im neuen Browserfenster:\n\n1. Anmelden\n"
-                                         f"2. Den Mandanten „{m.name}“ öffnen\n3. Den Ordner mit den nicht zugeordneten Belegen öffnen "
+                                         f"2. Den Mandanten {f'„{m.name}“ ' if m.name else ''}öffnen\n3. Den Ordner mit den nicht zugeordneten Belegen öffnen "
                                          "(„Sonstiges“)\n\nSiehst du dort die Belege? Dann hier auf OK klicken.")))
                 while (was := self.naechster(p, auftraege))[0] == "weiter":
                     if not p.namen():
@@ -311,7 +307,7 @@ class Fenster(ttk.Window):
         offen = sum(1 for e in self.eintraege.values() if e.get("portal") and not e["geprueft"])
         if self.probe.get():
             bereit = bereit[:1]
-        if not messagebox.askyesno("Einsortieren", f"{len(bereit)} Beleg(e) von „{self.gelesen_fuer}“ in ADDISON Direkt umbenennen und verschieben?\n\n"
+        if not messagebox.askyesno("Einsortieren", f"{len(bereit)} Beleg(e) {f"von „{self.m.name}“ " if self.m.name else "beim gerade geöffneten Mandanten "}in ADDISON Direkt umbenennen und verschieben?\n\n"
                                    f"{offen} ungeprüfte bleiben, wo sie sind. Im Browser muss noch derselbe Ordner offen sein. Bitte dort nicht klicken, solange es läuft."):
             return
         self.stopp.clear()
@@ -443,7 +439,7 @@ class Fenster(ttk.Window):
         if not self.liste.selection():
             return
         zeile = self.liste.selection()[0]
-        e, m = self.eintraege[zeile], self.mandanten[self.gelesen_fuer]
+        e, m = self.eintraege[zeile], self.m
         v = e["v"]
         f = ttk.Toplevel(title=v.datei.name)
         f.transient(self)
@@ -461,13 +457,15 @@ class Fenster(ttk.Window):
             if not k or not k.je:
                 return {}
             if k.je == "person":
-                return {m.name: "", **({m.ehegatte: "ehegatte"} if m.ehegatte else {})}
+                return {m.name or PFLICHTIG: "", m.ehegatte or EHEGATTE: "ehegatte"}
             return {n: n for n in {"kind": m.kinder, "konto": m.konten, "objekt": m.objekte}[k.je]}
 
         def gewechselt(_=None) -> None:
             moeglich = auswahl(kategorien.NACH_SCHLUESSEL.get(NAMEN.get(bereich.get(), "")))
-            wer.configure(values=list(moeglich), state="readonly" if moeglich else "disabled")
-            wer.set(next((t for t, w in moeglich.items() if w == v.wer), ""))
+            k = kategorien.NACH_SCHLUESSEL.get(NAMEN.get(bereich.get(), ""))
+            frei = bool(k and k.je and k.je != "person")  # Kind, Konto oder Objekt darf man auch eintippen
+            wer.configure(values=list(moeglich), state="normal" if frei else "readonly" if moeglich else "disabled")
+            wer.set(next((t for t, w in moeglich.items() if w == v.wer), v.wer if frei and v.wer != "ehegatte" else ""))
 
         if k := kategorien.NACH_SCHLUESSEL.get(v.kategorie):
             bereich.set(lesbar(k))
@@ -476,12 +474,12 @@ class Fenster(ttk.Window):
 
         def uebernehmen() -> None:
             k = kategorien.NACH_SCHLUESSEL.get(NAMEN.get(bereich.get(), ""))
-            moeglich = auswahl(k)
-            if not k or not ablage.sauber(name.get()) or (k.je and wer.get() not in moeglich):
-                messagebox.showinfo("Ändern", "Bitte Name, Bereich und „Gehört zu“ ausfüllen. Fehlt ein Kind, Konto oder Objekt, "
-                                    "trag es zuerst beim Mandanten ein.", parent=f)
+            moeglich, gehoert = auswahl(k), wer.get().strip()
+            if not k or not ablage.sauber(name.get()) or (k.je and not gehoert):
+                messagebox.showinfo("Ändern", "Bitte Name, Bereich und „Gehört zu“ ausfüllen. Kind, Konto oder Objekt "
+                                    "genau so schreiben, wie es in ADDISON steht.", parent=f)
                 return
-            v.kategorie, v.wer = k.schluessel, moeglich.get(wer.get(), "")
+            v.kategorie, v.wer = k.schluessel, moeglich.get(gehoert, gehoert if k.je and k.je != "person" else "")
             e.update(name=ablage.sauber(name.get()), geprueft=True)
             self.zeigen(zeile)
             f.destroy()

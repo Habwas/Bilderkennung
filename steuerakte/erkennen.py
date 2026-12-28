@@ -188,6 +188,8 @@ def _konto_passt(konto: str, text: str, absender: str) -> bool:
 def zuordnen(k: kategorien.Kategorie, m: Mandant, text: str, person: str, absender: str) -> tuple[str, str]:
     """(wer, Hinweis) für Bereiche, die es je Person, Kind, Objekt oder Konto gibt."""
     if k.je == "person":
+        if not m.name:  # ohne angelegten Mandanten ist nicht bekannt, ob es ein Paar ist
+            return "", "Mandant oder Ehegatte?"
         if not m.ehegatte:
             return "", ""
         # Bei Paaren steht oft beides im Text: dann zählt nur, wen die KI als betroffene Person gelesen hat.
@@ -234,7 +236,7 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
         v.hinweise.append("Art unklar")
     if antwort.get("mehrere") is True:
         v.hinweise.append("Vielleicht mehrere Belege in einer Datei")
-    if not any(_steht_da(n, text) for n in (m.name, m.ehegatte, *m.kinder) if n):
+    if m.name and not any(_steht_da(n, text) for n in (m.name, m.ehegatte, *m.kinder) if n):
         v.hinweise.append("Name des Mandanten steht nicht im Text")
     return v
 
