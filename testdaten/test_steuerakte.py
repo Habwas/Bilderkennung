@@ -1,9 +1,13 @@
 """Schnelle Tests ohne KI: python -m pytest testdaten/test_steuerakte.py"""
 
+import io
 from datetime import date
 from pathlib import Path
 
-from steuerakte import ablage, erkennen, kategorien
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from steuerakte import ablage, erkennen, gelernt, kategorien, schrift
 from steuerakte.mandant import Mandant, alle, speichern
 
 M = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"], ["ING Depot 4711", "Sparkasse Musterstadt"], ["Beispielweg 7"])
@@ -140,3 +144,60 @@ def test_vorschlag_aus_beleg():
     mit = erkennen.deuten(Path("a.pdf"), antwort, text, Mandant(kinder=["Lena Sophie Mustermann", "Paul Anton Mustermann"]))
     assert mit.wer == "Paul Anton Mustermann" and not mit.sicher
     assert erkennen.beste(["Lena Mustermann", "Paul Mustermann"], "Familie Mustermann") == ""
+
+
+def test_lernt_aus_korrektur(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    text = "Malerbetrieb Schmidt\nRechnung vom 17.06.2025\nArbeiten im Flur"
+    a = {"art": "Rechnung", "absender": "Malerbetrieb Schmidt", "datum": "17.06.2025", "bereich": "handwerker"}
+
+    def neu():
+        return erkennen.deuten(Path("a.pdf"), dict(a), text, Mandant())
+
+    gelernt.merken("Malerbetrieb Schmidt", "Rechnung", "handwerker", "handwerker")
+    assert gelernt.nachsehen("Malerbetrieb Schmidt", "Rechnung") is None  # stimmte schon, nichts zu lernen
+    gelernt.merken("Malerbetrieb Schmidt", "Rechnung", "handwerker", "miete_werbungskosten")
+    v = neu()
+    assert v.kategorie == "miete_werbungskosten" and v.ki_bereich == "handwerker" and any("letzten Mal" in h for h in v.hinweise)
+    gelernt.merken("Malerbetrieb Schmidt", "Rechnung", "handwerker", "miete_werbungskosten")
+    assert not any("letzten Mal" in h for h in neu().hinweise)
+    gelernt.merken("Malerbetrieb Schmidt", "Rechnung", "handwerker", "handwerker")  # umentschieden: wieder von vorn
+    assert neu().kategorie == "handwerker"
+
+
+class KiAttrappe:
+    def __init__(self):
+        self.abgeschrieben = 0
+
+    def abschreiben(self, bild):
+        self.abgeschrieben += 1
+        return "DRK Musterstadt, Zuwendung vom 05.04.2023, Bestätigung über Geldzuwendungen im Sinne des Gesetzes"
+
+    def einordnen(self, text):
+        return {"art": "Spendenbescheinigung", "absender": "DRK", "datum": "05.04.2023", "bereich": "spenden"}
+
+
+def test_scan_erst_windows_dann_ki(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    bild = tmp_path / "a.png"
+    Image.new("RGB", (400, 200), "white").save(bild)
+    gut = KiAttrappe().abschreiben(b"")
+    for gelesen, erwartet in (([gut], 0), ([gut.replace("05.04.2023", "O5.O4.2O23")], 1), ([""], 1), (None, 1)):
+        ki = KiAttrappe()
+        monkeypatch.setattr(erkennen.schrift, "lesen", lambda bilder, g=gelesen: g)
+        v = erkennen.erkennen(bild, Mandant(), ki)
+        assert (v.kategorie, v.sicher, ki.abgeschrieben) == ("spenden", True, erwartet)
+
+
+def test_windows_texterkennung():
+    bild = Image.new("RGB", (900, 300), "white")
+    d, s = ImageDraw.Draw(bild), ImageFont.truetype("arial.ttf", 32)
+    d.text((40, 60), "Rechnungsdatum", "black", s)
+    d.text((560, 60), "17.06.2025", "black", s)
+    voll, leer = io.BytesIO(), io.BytesIO()
+    bild.save(voll, "PNG")
+    Image.new("RGB", (900, 300), "white").save(leer, "PNG")
+    texte = schrift.lesen([voll.getvalue(), leer.getvalue()])
+    if texte is None:
+        pytest.skip("Texterkennung für Deutsch ist hier nicht vorhanden")
+    assert texte == ["Rechnungsdatum  17.06.2025", ""]

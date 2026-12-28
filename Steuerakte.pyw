@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox, simpledialog
 
 import ttkbootstrap as ttk
 
-from steuerakte import ablage, anmeldung, bericht, erkennen, kategorien, mandant
+from steuerakte import ablage, anmeldung, bericht, erkennen, gelernt, kategorien, mandant
 
 SPALTEN = {"original": ("Original", 200), "name": ("Neuer Name", 300), "bereich": ("Bereich", 330), "hinweise": ("Bitte prüfen", 300)}
 
@@ -543,9 +543,20 @@ class Fenster(ttk.Window):
                 offen += 1
                 continue
             self.eintraege[zeile]["geprueft"] = True
+            self.lernen(self.eintraege[zeile]["v"])
             self.zeigen(zeile)
         if offen:
             messagebox.showinfo("Geprüft", f"Bei {offen} Datei(en) fehlt noch der Bereich. Bitte über „Ändern“ wählen.")
+
+    @staticmethod
+    def lernen(v: erkennen.Vorschlag) -> None:
+        """Jeder Beleg zählt nur einmal, außer der Bereich wird noch einmal geändert."""
+        if v.absender and getattr(v, "gelernt", None) != v.kategorie:
+            v.gelernt = v.kategorie
+            try:
+                gelernt.merken(v.absender, v.art, v.ki_bereich, v.kategorie)
+            except OSError:
+                pass  # Lernen ist eine Zugabe, der Beleg ist trotzdem geprüft
 
     def aendern(self) -> None:
         if not self.liste.selection():
@@ -620,6 +631,7 @@ class Fenster(ttk.Window):
                 self.personen[erkennen.normal(v.gelesen["person"])] = moeglich[gehoert]
             v.kategorie, v.wer = k.schluessel, moeglich.get(gehoert, gehoert if k.je and k.je != "person" else "")
             e.update(name=ablage.sauber(name.get()), geprueft=True)
+            self.lernen(v)
             self.zeigen(zeile)
             f.destroy()
 

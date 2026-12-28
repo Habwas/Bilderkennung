@@ -19,7 +19,7 @@ import httpx
 import pypdfium2
 from PIL import Image, ImageOps
 
-from . import kategorien
+from . import gelernt, kategorien, schrift
 from .mandant import Mandant
 
 OLLAMA = "http://127.0.0.1:11434"  # absichtlich fest: Mandantendaten bleiben auf diesem Rechner
@@ -50,6 +50,9 @@ Bereiche:
 """
 
 
+_NOCHMAL = {"Bereich unklar", "Absender nicht sicher gelesen", "Kein Datum gefunden", "Art unklar"}
+
+
 class KiFehler(Exception):
     pass
 
@@ -64,6 +67,7 @@ class Vorschlag:
     datum: date | None = None
     jahr: str = ""
     hinweise: list[str] = field(default_factory=list)
+    ki_bereich: str = ""  # was die KI selbst meinte, bevor Gelerntes galt
     gelesen: dict[str, str] = field(default_factory=dict)  # was im Beleg zu person, kind, konto und objekt steht
 
     @property
@@ -228,6 +232,15 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
     v = Vorschlag(datei, art=a["art"][:60])
     # Nur was wirklich im Beleg steht, die KI darf nichts dazuerfinden
     v.gelesen = {je: a[je][:80] for je in ("person", "kind", "konto", "objekt") if a[je] and _steht_da(a[je], text)}
+    if set(_woerter(a["absender"])) & set(normal(text).split()):
+        v.absender = a["absender"][:60]
+    else:
+        v.hinweise.append("Absender nicht sicher gelesen")
+    v.ki_bereich = a["bereich"]
+    if v.absender and (frueher := gelernt.nachsehen(v.absender, v.art)) and frueher[0] != a["bereich"]:
+        a["bereich"] = frueher[0]
+        if not frueher[1]:
+            v.hinweise.append("Bereich wie beim letzten Mal, bitte bestätigen")
     k = kategorien.NACH_SCHLUESSEL.get(a["bereich"])
     if k:
         v.kategorie = k.schluessel
@@ -243,10 +256,6 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
                 v.hinweise.append(f"{hinweis}: bitte „{v.wer}“ bestätigen" if v.wer else hinweis)
     else:
         v.hinweise.append("Bereich unklar")
-    if set(_woerter(a["absender"])) & set(normal(text).split()):
-        v.absender = a["absender"][:60]
-    else:
-        v.hinweise.append("Absender nicht sicher gelesen")
     v.datum = datum_pruefen(a["datum"], text)
     if re.fullmatch(r"20\d\d", a["jahr"]) and a["jahr"] in text:
         v.jahr = a["jahr"]
@@ -269,10 +278,23 @@ def erkennen(datei: Path, m: Mandant, ki: Ki) -> Vorschlag:
         teile, anzahl = seiten(datei)
     except Exception:
         return Vorschlag(datei, hinweise=["Datei ist beschädigt oder mit Passwort geschützt"])
-    text = "\n\n".join(t if isinstance(t, str) else ki.abschreiben(t) for t in teile)
-    if len(re.findall(r"\w", text)) < 20:
-        return Vorschlag(datei, hinweise=["Kaum Text erkennbar"])
-    v = deuten(datei, ki.einordnen(text), text, m)
+    # Scans liest zuerst Windows (rund 1 s je Seite). Die KI (rund 65 s) schreibt nur ab, was dort nicht lesbar war.
+    bilder = [i for i, t in enumerate(teile) if not isinstance(t, str)]
+    schnell = dict(zip(bilder, schrift.lesen([teile[i] for i in bilder]) or []))
+    schnell = {i: t for i, t in schnell.items() if len(re.findall(r"\w", t)) >= 60}
+
+    def deute(gelesen: dict[int, str]) -> Vorschlag:
+        text = "\n\n".join(t if isinstance(t, str) else gelesen[i] for i, t in enumerate(teile))
+        if len(re.findall(r"\w", text)) < 20:
+            return Vorschlag(datei, hinweise=["Kaum Text erkennbar"])
+        return deuten(datei, ki.einordnen(text), text, m)
+
+    genau = {i: ki.abschreiben(teile[i]) for i in bilder if i not in schnell}
+    v = deute({**schnell, **genau})
+    if schnell and any(h in _NOCHMAL for h in v.hinweise):  # vielleicht nur schlecht gelesen: gründlicher Versuch
+        zweiter = deute({**genau, **{i: ki.abschreiben(teile[i]) for i in schnell}})
+        if len(zweiter.hinweise) <= len(v.hinweise):
+            v = zweiter
     if anzahl > SEITEN:
         v.hinweise.append(f"Nur {SEITEN} von {anzahl} Seiten gelesen")
     return v
