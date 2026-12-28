@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Persönliche Einstellungen und Zugangsdaten
+freigabe.ini
+.env
+
+# Erzeugte Testdaten und Ergebnisse
+testdaten/ausgabe/
+*.ausgelesen.txt
+
+# Belege gehören nicht ins Repository
+*.pdf
+*.jpg
+*.jpeg
+*.png
