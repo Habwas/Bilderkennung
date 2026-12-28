@@ -17,3 +17,7 @@ testdaten/ausgabe/
 *.jpg
 *.jpeg
 *.png
+
+# Berichte vom Kanzleirechner
+Fehlerbericht.txt
+addison_aufnahme/Aufnahme *.txt
