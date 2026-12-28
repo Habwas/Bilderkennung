@@ -15,8 +15,18 @@ from .erkennen import Vorschlag
 DATUM = "%y.%m.%d"  # 5. April 2023 -> 23.04.05
 PRUEFEN = "_Bitte prüfen"
 KUERZEL = {"deutsches rotes kreuz": "DRK", "deutsche rentenversicherung": "DRV", "arbeiterwohlfahrt": "AWO",
-           "technische krankenkasse": "TK", "technischer überwachungsverein": "TÜV"}  # hier weitere ergänzen
+           "technische krankenkasse": "TK", "technischer überwachungsverein": "TÜV",
+           "allgemeine ortskrankenkasse": "AOK", "ing-diba": "ING", "deutsche kreditbank": "DKB", "landesbausparkasse": "LBS",
+           "allgemeiner deutscher automobil": "ADAC", "vereinigte lohnsteuerhilfe": "VLH"}  # hier weitere ergänzen
 _RECHTSFORM = re.compile(r"(?i)[\s,]+(?:gemeinnützige\s+)?(?:g?gmbh(?:\s*&\s*co\.?\s*kg)?|e\.\s*v\.?|ev|ag|kg|ohg|gbr|ug|se|eg|mbh)\s*$")
+# Gleiches soll immer gleich heißen; hier weitere ergänzen
+ARTEN = {"zuwendungsbestätigung": "Spendenbescheinigung", "spendenquittung": "Spendenbescheinigung", "spendenbestätigung": "Spendenbescheinigung"}
+_ANHANG = re.compile(r"(?i)^(\w{6,}?)s?(?:bescheinigung|bestätigung)$")
+# Vorspann ohne Aussage: „Mitteilung über Rentenleistung“ -> „Rentenleistung“
+_VORSPANN = re.compile(r"(?i)^(?:(?:ausdruck|mitteilung|bescheinigung|bestätigung|schreiben|information|nachweis|kopie|elektronische[rn]?|jährliche[rn]?)\s+"
+                       r"(?:(?:über|zu[rm]?|für|von|der|des|die|das|ihre[rn]?|gezahlte[rn]?)\s+)*)+(?=\w{4})")
+# Art des Betriebs vor dem Namen: „Zahnarztpraxis Dr. Weber“ -> „Dr. Weber“
+_BETRIEB = re.compile(r"(?i)^(?:\w*(?:praxis|betrieb|meister|werkstatt|kanzlei|verwaltung)|fa\.|firma|praxis für \w+)\s+(?=\S*\w{2})")
 _RESERVIERT = {"con", "prn", "aux", "nul", *(f"{n}{i}" for n in ("com", "lpt") for i in range(1, 10))}
 
 
@@ -31,16 +41,33 @@ def kurz(absender: str) -> str:
     for lang, kuerzel in KUERZEL.items():
         if lang in absender.lower():
             return kuerzel
-    return _RECHTSFORM.sub("", absender).strip() or absender
+    name = _RECHTSFORM.sub("", absender.split(",")[0]).strip() or absender
+    return _kuerzen(_BETRIEB.sub("", name), 28)
+
+
+def _kuerzen(text: str, laenge: int) -> str:
+    """Kürzt nur an Wortgrenzen und lässt kein „und“ oder „für“ am Ende stehen."""
+    if len(text) <= laenge:
+        return text
+    worte = text[: laenge + 1].rsplit(" ", 1)[0].split() if " " in text[: laenge + 1] else [text.split()[0]]
+    while len(worte) > 1 and worte[-1].lower() in ("und", "für", "der", "die", "das", "des", "von", "zur", "zum", "im", "in", "&", "-"):
+        worte.pop()
+    return " ".join(worte)
 
 
 def dateiname(v: Vorschlag) -> str:
     """„Spendenbescheinigung DRK 23.04.05“, ohne Endung. Fehlt das Datum, steht das Steuerjahr da."""
     if not v.art:
         return sauber(v.datei.stem) or "Dokument"
-    absender = kurz(v.absender)
-    absender = "" if absender.lower() in v.art.lower() else absender
-    return sauber(" ".join(t for t in (v.art, absender, v.datum.strftime(DATUM) if v.datum else v.jahr) if t))
+    art = _VORSPANN.sub("", v.art)
+    art = ARTEN.get(art.lower(), art)
+    if len(art) > 24:  # „Krankenversicherungsbescheinigung“ -> „Krankenversicherung“
+        art = _ANHANG.sub(r"\1", art)
+    art = _kuerzen(art[:1].upper() + art[1:], 32)
+    # Was die Art schon sagt, steht nicht noch einmal im Absender
+    absender = " ".join(w for w in kurz(v.absender).split() if w.lower() not in re.split(r"[\s-]+", art.lower()))
+    absender = "" if absender.lower() in art.lower() else absender
+    return sauber(" ".join(t for t in (art, absender, v.datum.strftime(DATUM) if v.datum else v.jahr) if t))
 
 
 def zielordner(v: Vorschlag) -> tuple[str, ...]:

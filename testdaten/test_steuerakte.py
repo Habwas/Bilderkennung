@@ -32,6 +32,22 @@ def test_kurz():
     assert ablage.kurz("Deutsches Rotes Kreuz e.V.") == "DRK"
     assert ablage.kurz("Meier GmbH & Co. KG") == "Meier"
     assert ablage.kurz("HUK-COBURG") == "HUK-COBURG"
+    assert ablage.kurz("Zahnarztpraxis Dr. Weber") == "Dr. Weber"
+    assert ablage.kurz("Landratsamt Zwickau, Elterngeldstelle") == "Landratsamt Zwickau"
+    assert ablage.kurz("Gesellschaft für Technische Zusammenarbeit und Entwicklung") == "Gesellschaft für Technische"
+
+
+def test_name_ist_knapp():
+    def name(art, absender):
+        return ablage.dateiname(erkennen.Vorschlag(Path("x.pdf"), art=art, absender=absender, datum=date(2026, 1, 26)))
+
+    assert name("Mitteilung über Rentenleistung", "Deutsche Rentenversicherung Bund") == "Rentenleistung DRV 26.01.26"
+    assert name("Bescheinigung über gezahlte Elternbeiträge", "Kita Sonnenschein") == "Elternbeiträge Kita Sonnenschein 26.01.26"
+    assert name("Kita-Beiträge", "Kita Sonnenschein") == "Kita-Beiträge Sonnenschein 26.01.26"
+    assert name("Zuwendungsbestätigung", "DRK") == "Spendenbescheinigung DRK 26.01.26"
+    assert name("Krankenversicherungsbescheinigung", "Barmer") == "Krankenversicherung Barmer 26.01.26"
+    assert name("Lohnsteuerbescheinigung", "Hausverwaltung Meier GmbH") == "Lohnsteuerbescheinigung Meier 26.01.26"
+    assert name("Bescheinigung", "Barmer") == "Bescheinigung Barmer 26.01.26"
 
 
 def test_datum():
