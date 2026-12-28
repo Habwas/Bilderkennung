@@ -20,6 +20,7 @@ from .mandant import ordner as mandanten_ordner
 
 WARTEN = 10.0  # Sekunden auf eine Reaktion der Seite
 _SPEICHERN = re.compile(r"^\s*(Speichern|Übernehmen|Sichern|OK)\s*$", re.I)
+_ANMELDEN = re.compile(r"^\s*(Anmelden|Einloggen|Log ?in|Sign in|Weiter|Next|Continue)\s*$", re.I)
 _ZU = re.compile(r"^\s*(Schließen|Zurück|Abbrechen|close)\s*$", re.I)
 _ENDUNG = re.compile(r"(?i)\.(pdf|jpe?g|png|tiff?|bmp|webp|heic)$")
 
@@ -219,6 +220,54 @@ class Portal:
             if time.monotonic() > ende:
                 return None
             self.pause(0.25)
+
+    # --- Anmelden ---
+
+    def anmelden(self, zugang, vertrauen, sekunden: float = 25) -> bool:
+        """Trägt die Zugangsdaten höchstens einmal ein, damit ein falsches Passwort das Konto nicht sperrt.
+
+        Nur in der Hauptseite, nur über https und nur auf bekannten Seiten; sonst entscheidet vertrauen(rechnername).
+        """
+        bericht.schritt("Anmelden")
+        benutzer_da, gefragt, ende = False, set(), time.monotonic() + sekunden
+        while time.monotonic() < ende:
+            try:
+                u = urlsplit(self.seite.url)
+                passwort = self._sichtbar("input[type=password]")
+                name = self._sichtbar("input[autocomplete=username], input[type=email], input[name*=user i], input[id*=user i], input[name*=login i]:not([type=submit]), "
+                                      "input[id*=login i]:not([type=submit]), input[name*=benutzer i], input[id*=benutzer i], input[name*=mail i]")
+                if (passwort or name and not benutzer_da) and u.hostname and (u.scheme == "https" or u.hostname == "127.0.0.1"):
+                    if u.hostname not in zugang.seiten:
+                        if u.hostname in gefragt or not vertrauen(u.hostname):
+                            return False
+                        gefragt.add(u.hostname)
+                        zugang.seiten.append(u.hostname)
+                        ende = time.monotonic() + sekunden
+                        continue  # die Seite kann inzwischen eine andere sein
+                    if name and not benutzer_da:
+                        name.fill(zugang.benutzer)
+                        benutzer_da = True
+                        if not passwort:
+                            self._absenden(name)  # Passwort kommt auf der nächsten Seite
+                    if passwort:
+                        passwort.fill(zugang.passwort)
+                        self._absenden(passwort)
+                        return True
+            except Error:  # ohne Einzelheiten: Die Meldung könnte das Passwort enthalten
+                if self.seite.is_closed():
+                    raise PortalFehler("Das Browserfenster wurde geschlossen.") from None
+            self.pause(0.5)
+        return False
+
+    def _absenden(self, feld) -> None:
+        knopf = next((k for k in self.seite.get_by_role("button", name=_ANMELDEN).all() if k.is_visible() and k.is_enabled()), None)
+        if knopf:
+            knopf.click(no_wait_after=True)
+        else:
+            feld.press("Enter")
+
+    def _sichtbar(self, auswahl: str):
+        return next((e for e in self.seite.locator(auswahl).all() if e.is_visible() and e.is_editable()), None)
 
     # --- Die Liste ---
 
