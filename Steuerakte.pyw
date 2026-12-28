@@ -172,12 +172,13 @@ class Fenster(ttk.Window):
         if self.eintraege and not messagebox.askyesno("Start", "Die jetzige Liste wird geleert. Weiter?"):
             return
         try:
-            from steuerakte import portal
+            from steuerakte import erweiterung, portal
         except ImportError:
             messagebox.showerror("Start", "Es fehlt noch ein Paket. Bitte Steuerakte-Einrichten.bat starten.")
             return
+        eigener = portal.einstellungen().get("eigener_browser") is True
         adresse = portal.einstellungen().get("adresse", "")
-        if not adresse:
+        if eigener and not adresse:
             adresse = simpledialog.askstring("ADDISON Direkt", "Adresse eures Portals (https://…):", parent=self) or ""
             if not adresse.strip():
                 return
@@ -195,7 +196,7 @@ class Fenster(ttk.Window):
         self.stopp.clear()
         self.schalten(True)
         self.portal_belege = queue.Queue()
-        threading.Thread(target=self.portal_arbeiten, args=(portal, adresse, m, self.portal_belege), daemon=True).start()
+        threading.Thread(target=self.portal_arbeiten, args=(portal, None if eigener else erweiterung, adresse, m, self.portal_belege), daemon=True).start()
 
     def anmeldung_fenster(self) -> None:
         try:
@@ -215,7 +216,7 @@ class Fenster(ttk.Window):
             feld.insert(0, wert)
             feld.grid(row=i, column=1, pady=4)
             felder.append(feld)
-        ttk.Label(r, wraplength=480, text="Wird verschlüsselt auf diesem Rechner gespeichert. Nur dein Windows-Konto kann es öffnen. "
+        ttk.Label(r, wraplength=480, text="Nur nötig, wenn das Programm ein eigenes Browserfenster öffnen soll statt der Seite, die ADDISON öffnet. Wird verschlüsselt auf diesem Rechner gespeichert. Nur dein Windows-Konto kann es öffnen. "
                   "Sperr den Rechner, wenn du weggehst.").grid(row=3, column=0, columnspan=2, sticky="w", pady=6)
 
         def sichern() -> None:
@@ -225,7 +226,7 @@ class Fenster(ttk.Window):
                 if not benutzer or not passwort:
                     raise portal.PortalFehler("Bitte Benutzername und Passwort eintragen.")
                 anmeldung.speichern(anmeldung.Zugang(benutzer, passwort, [portal.urlsplit(adresse).hostname]))
-                portal.merken(adresse=adresse)
+                portal.merken(adresse=adresse, eigener_browser=True)
             except (portal.PortalFehler, OSError) as e:
                 messagebox.showerror("Anmeldung", str(e), parent=f)
                 return
@@ -234,6 +235,7 @@ class Fenster(ttk.Window):
 
         def weg() -> None:
             anmeldung.loeschen()
+            portal.merken(eigener_browser=False)
             self.status.set("Die gespeicherte Anmeldung ist gelöscht.")
             f.destroy()
 
@@ -247,13 +249,20 @@ class Fenster(ttk.Window):
         if self.portal_belege:
             self.portal_belege.put(("anhalten",))
 
-    def portal_arbeiten(self, portal, adresse: str, m: mandant.Mandant, auftraege: queue.Queue) -> None:
-        """Der Browser gehört diesem einen Thread. Er bleibt offen, bis neu gestartet oder das Fenster geschlossen wird."""
+    def portal_arbeiten(self, portal, erweiterung, adresse: str, m: mandant.Mandant, auftraege: queue.Queue) -> None:
+        """Der Browser gehört diesem einen Thread, bis neu gestartet oder das Fenster geschlossen wird.
+
+        erweiterung: das Modul, wenn die Seite in Edge schon offen ist; None für ein eigenes Browserfenster.
+        """
         p, grund = None, ""
         with tempfile.TemporaryDirectory(prefix="steuerakte_", ignore_cleanup_errors=True) as ordner:
             try:
-                p = portal.Portal(adresse)
-                if zugang := anmeldung.laden():
+                p = portal.Portal(adresse) if not erweiterung else erweiterung.Erweiterung(self.stopp.is_set)
+                if erweiterung:
+                    self.post.put(("status", "Jetzt in Edge den Kunden und den Ordner „Sonstiges“ öffnen und oben rechts auf das Symbol „Steuerakte sortieren“ klicken."))
+                    p.verbinden()
+                    auftraege.put(("weiter",))
+                elif zugang := anmeldung.laden():
                     self.post.put(("status", "Die Anmeldung wird eingetragen …"))
                     bekannt = list(zugang.seiten)
 
@@ -265,7 +274,8 @@ class Fenster(ttk.Window):
                     if zugang.seiten != bekannt:
                         anmeldung.speichern(zugang)
                     del zugang
-                self.post.put(("frage", (auftraege, "Im neuen Browserfenster:\n\n1. Anmelden, falls noch nötig (z. B. mit dem Code vom Handy)\n"
+                if not erweiterung:
+                    self.post.put(("frage", (auftraege, "Im neuen Browserfenster:\n\n1. Anmelden, falls noch nötig (z. B. mit dem Code vom Handy)\n"
                                          f"2. Den Mandanten {f'„{m.name}“ ' if m.name else ''}öffnen\n3. Den Ordner mit den nicht zugeordneten Belegen öffnen "
                                          "(„Sonstiges“)\n\nSiehst du dort die Belege? Dann hier auf OK klicken.")))
                 while (was := self.naechster(p, auftraege))[0] == "weiter":

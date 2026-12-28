@@ -1,0 +1,61 @@
+// Holt Aufträge vom Programm auf diesem Rechner und führt sie im angeklickten Tab aus.
+let lauf = 0;
+
+const zeichen = (text, titel, farbe = '#2c7a4b') => {
+  chrome.action.setBadgeText({text});
+  chrome.action.setBadgeBackgroundColor({color: farbe});
+  chrome.action.setTitle({title: titel});
+};
+
+async function verbindung() {
+  // Schreibt das Programm bei jedem Start neu; die Datei liegt nur in diesem Ordner
+  const v = await (await fetch(chrome.runtime.getURL('verbindung.json'), {cache: 'no-store'})).json();
+  return (weg, daten) => fetch(`http://127.0.0.1:${v.port}${weg}`, {
+    method: 'POST', headers: {'X-Schluessel': v.schluessel}, body: JSON.stringify(daten || {}), signal: AbortSignal.timeout(25000)});
+}
+
+async function ausfuehren(tabId, a) {
+  if (a.was === 'zurueck') { await chrome.tabs.goBack(tabId); return true; }
+  if (a.was === 'downloads') {
+    const alle = await chrome.downloads.search({startedAfter: a.seit, orderBy: ['startTime']});
+    return alle.map(d => ({id: d.id, stand: d.state, datei: d.filename, fehler: d.error || ''}));
+  }
+  if (a.was === 'download_weg') {  // nur die Datei, die dieser Lauf selbst geladen hat
+    try { await chrome.downloads.removeFile(a.id); } catch { return false; }
+    await chrome.downloads.erase({id: a.id});
+    return true;
+  }
+  const ziel = a.rahmen === null ? {tabId, allFrames: true} : {tabId, frameIds: [a.rahmen]};
+  await chrome.scripting.executeScript({target: ziel, files: ['seite.js']});
+  const r = await chrome.scripting.executeScript({target: ziel, func: (n, w) => window.__steuerakte[n](...w), args: [a.name, a.werte]});
+  return r.filter(x => x.result !== null && x.result !== undefined).map(x => ({rahmen: x.frameId, wert: x.result}));
+}
+
+async function starten(tab) {
+  const ich = ++lauf;
+  let senden;
+  try {
+    senden = await verbindung();
+    const r = await senden('/hallo');
+    if (!r.ok) throw new Error('Schlüssel');
+  } catch {
+    zeichen('!', 'Bitte zuerst im Programm „Steuerakte sortieren“ auf Start klicken.', '#b3261e');
+    return;
+  }
+  zeichen('an', 'Verbunden. Bitte in diesem Tab nicht klicken, solange das Programm arbeitet.');
+  while (ich === lauf) {
+    await chrome.storage.session.set({zuletzt: Date.now()});  // hält diesen Dienst wach
+    let a;
+    try { a = await (await senden('/auftrag')).json(); } catch { break; }
+    if (a.was === 'ende') break;
+    if (a.was === 'nichts') continue;
+    let antwort;
+    try { antwort = {nr: a.nr, ergebnis: await ausfuehren(tab.id, a)}; }
+    catch (e) { antwort = {nr: a.nr, fehler: String(e && e.message || e).slice(0, 300)}; }
+    try { await senden('/antwort', antwort); } catch { break; }
+  }
+  if (ich === lauf) zeichen('', 'Steuerakte: diesen Ordner sortieren');
+}
+
+chrome.action.onClicked.addListener(starten);
+self.starten = starten;
