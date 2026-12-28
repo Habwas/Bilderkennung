@@ -260,7 +260,7 @@ class Fenster(ttk.Window):
                 p = portal.Portal(adresse) if not erweiterung else erweiterung.Erweiterung(self.stopp.is_set)
                 if erweiterung:
                     self.post.put(("status", "Jetzt in Edge den Kunden und den Ordner „Sonstiges“ öffnen und oben rechts auf das Symbol „Steuerakte sortieren“ klicken."))
-                    p.verbinden()
+                    p.verbinden(lambda text: self.post.put(("status", text)))
                     auftraege.put(("weiter",))
                 elif zugang := anmeldung.laden():
                     self.post.put(("status", "Die Anmeldung wird eingetragen …"))
@@ -281,7 +281,10 @@ class Fenster(ttk.Window):
                 while (was := self.naechster(p, auftraege))[0] == "weiter":
                     if not p.namen():
                         self.post.put(("status", "Nur beim ersten Mal: Bitte im Browser bei einem Beleg einmal auf die drei Punkte (⋮) klicken."))
-                        p.lernen(self.stopp.is_set)
+                        if erweiterung:
+                            p.lernen(self.stopp.is_set, melden=lambda text: self.post.put(("status", text)))
+                        else:
+                            p.lernen(self.stopp.is_set)
                     self.portal_lesen(p, m, Path(ordner))
                     self.post.put(("portal_bereit", None))
                     was = self.naechster(p, auftraege)

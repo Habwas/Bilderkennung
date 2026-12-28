@@ -1,11 +1,21 @@
 // Kleine, sofort fertige Handgriffe in der Seite. Gewartet und entschieden wird im Programm.
 // Rückgabe null heißt: in diesem Rahmen gibt es das nicht.
-if (!window.__steuerakte) {
+if (window.__steuerakteStand !== '1.1') {
+  window.__steuerakteStand = '1.1';
   const ERLAUBT = ['Verschieben', 'Herunterladen'];  // nichts anderes wird je in einem Menü angeklickt
   const ENDUNG = /\.(pdf|jpe?g|png|tiff?|bmp|webp|heic)$/i;
   const eng = t => (t || '').replace(/\s+/g, ' ').trim();
   const da = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
-  const alle = (s, w = document) => [...w.querySelectorAll(s)].filter(da);
+  // Wie querySelectorAll, aber auch in gekapselten Bausteinen (Shadow DOM)
+  const tief = (s, w = document) => {
+    const aus = [];
+    if (w.shadowRoot) aus.push(...tief(s, w.shadowRoot));
+    for (const e of w.querySelectorAll('*')) { if (e.matches(s)) aus.push(e); if (e.shadowRoot) aus.push(...tief(s, e.shadowRoot)); }
+    return aus;
+  };
+  const eltern = e => e.parentElement || (e.getRootNode() instanceof ShadowRoot ? e.getRootNode().host : null);
+  const alle = (s, w = document) => tief(s, w).filter(da);
+  const eigen = e => eng([...e.childNodes].filter(k => k.nodeType === 3).map(k => k.data).join(' '));
   const beschriftung = e => eng(e.innerText || e.value || e.getAttribute('aria-label') || e.title);
   const knoepfe = re => alle('button,[role=button],input[type=button],input[type=submit]').filter(b => re.test(beschriftung(b)) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
   const klick = e => {
@@ -17,49 +27,80 @@ if (!window.__steuerakte) {
   };
   const karte = (el, sel) => {
     let c = el;
-    if (document.querySelectorAll(sel).length > 1) while (c.parentElement && c.parentElement.querySelectorAll(sel).length === 1) c = c.parentElement;
-    else while (c.parentElement && c.parentElement !== document.body && !/\p{L}{2}/u.test([...c.children].filter(k => !k.contains(el)).map(k => k.innerText || '').join(' '))) c = c.parentElement;
+    if (tief(sel).length > 1) while (eltern(c) && tief(sel, eltern(c)).length === 1) c = eltern(c);
+    else while (eltern(c) && eltern(c) !== document.body && !stuecke(c).some(x => /\p{L}{2}/u.test(x[0]) && !tief('*', el).includes(x[1]) && x[1] !== el)) c = eltern(c);
     return c;
   };
   const stuecke = c => {
-    const w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT), aus = [];
-    while (w.nextNode()) { const t = eng(w.currentNode.data); if (/[\p{L}\p{N}]/u.test(t) && t !== 'more_vert' && w.currentNode.parentElement.getClientRects().length) aus.push([t, w.currentNode.parentElement]); }
+    const aus = [];
+    for (const e of [c, ...tief('*', c)]) {
+      if (/^(SCRIPT|STYLE)$/i.test(e.tagName) || !e.getClientRects().length) continue;
+      for (const k of e.childNodes) { const t = k.nodeType === 3 ? eng(k.data) : ''; if (/[\p{L}\p{N}]/u.test(t) && !/^more_(vert|horiz)$/.test(t)) aus.push([t, e]); }
+    }
     return aus;
   };
-  const karten = sel => [...document.querySelectorAll(sel)].map(p => {
+  const karten = sel => tief(sel).map(p => {
     const s = stuecke(karte(p, sel)), t = s.find(x => ENDUNG.test(x[0])) || s[0];
     return t && {name: t[0], titel: t[1], punkte: p};
   }).filter(Boolean);
   const einer = (sel, name) => { const k = karten(sel).filter(x => x.name === name); return k.length === 1 ? k[0] : null; };
+  // Beschriftung ohne das Symbol daneben, das bei manchen Seiten auch als Text dasteht
+  const punkteMit = t => alle('*').filter(e => !e.closest('#steuerakte-hinweis') && eigen(e).replace(/\s*(…|\.{3})$/, '').toLowerCase() === t.toLowerCase());
+  let vorher = new Set();  // was schon vor dem Öffnen des Menüs dastand, gehört nicht zum Menü
+  const merkeVorher = () => { vorher = new Set(ERLAUBT.flatMap(punkteMit)); };
   const menuepunkt = t => {
-    const rolle = alle('[role=menuitem]').filter(e => eng(e.innerText) === t);
-    if (rolle.length) return rolle.pop();
-    return alle('*').filter(e => eng(e.textContent) === t && ![...e.children].some(k => eng(k.textContent) === t)).pop() || null;
+    const fund = punkteMit(t), rolle = fund.map(e => e.closest('[role^=menuitem]')).filter(Boolean);
+    return rolle.pop() || fund.filter(e => !vorher.has(e)).pop() || null;
   };
   const feld = alt => alle('input:not([type=password]):not([type=hidden]),textarea').find(e => !e.readOnly && !e.disabled && eng(e.value).replace(ENDUNG, '') === alt.replace(ENDUNG, '')) || null;
   const teil = e => {
     let s = e.tagName.toLowerCase();
     const t = e.getAttribute('data-testid'); if (t && !/\d/.test(t)) s += `[data-testid="${CSS.escape(t)}"]`;
     const r = e.getAttribute('role'); if (r) s += `[role="${CSS.escape(r)}"]`;
-    for (const k of e.classList) if (!/(active|focus|hover|open|select|press|visited|ripple|\d{3,})/i.test(k)) s += '.' + CSS.escape(k);
+    for (const k of e.classList) if (!/(active|focus|hover|open|select|press|visited|ripple|highlight|current|checked|expand|upgraded|\d{3,})/i.test(k)) s += '.' + CSS.escape(k);
     return s;
   };
   let gelernt = null;
-  window.addEventListener('click', ev => {
+  let gedrueckt = 0;
+  const merken = ev => {
     if (!ev.isTrusted && !window.__steuerakteTest) return;  // nur echte Klicks des Menschen
+    // Manche Menüs öffnen schon beim Drücken, dann trifft der Klick danach etwas anderes
+    if (ev.type === 'pointerdown') gedrueckt = Date.now(); else if (Date.now() - gedrueckt < 2000) return;
+    merkeVorher();
     const weg = ev.composedPath().filter(x => x.nodeType === 1);
     const e = weg.find(x => /^(button|a)$/i.test(x.tagName) || x.getAttribute('role') === 'button') || weg.find(x => !x.closest('svg') || x.tagName.toLowerCase() === 'svg');
     const teile = [];
     for (let x = e, i = 0; x && i < 4 && x.tagName !== 'BODY'; i++, x = x.parentElement) teile.unshift(teil(x));
     gelernt = teile.join(' > ');
-  }, true);
+  };
+  for (const n of ['pointerdown', 'click']) window.addEventListener(n, merken, true);
 
   window.__steuerakte = {
+    // Kleiner Hinweis oben in der Seite, stört keine Klicks; leer = weg
+    hinweis: text => {
+      if (window !== window.top) return null;
+      let h = document.getElementById('steuerakte-hinweis');
+      if (!text) { if (h) h.remove(); return true; }
+      if (!h) {
+        h = document.createElement('div'); h.id = 'steuerakte-hinweis';
+        h.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:80vw;padding:10px 18px;border-radius:8px;background:#1f3b57;color:#fff;font:15px/1.4 "Segoe UI",sans-serif;pointer-events:none';
+        document.documentElement.append(h);
+      }
+      h.textContent = text;
+      return true;
+    },
+    // Für den Fehlerbericht: nur Zahlen, Bauart und Klassen, keine Inhalte
+    diagnose: sel => ({
+      treffer: sel ? tief(sel).length : 0, karten: sel ? karten(sel).length : 0, gekapselt: tief('*').filter(e => e.shadowRoot).length,
+      rahmen: document.querySelectorAll('iframe,frame').length,
+      menue: tief('*').filter(e => /verschieb|herunterlad/i.test(eigen(e) + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.title || ''))).slice(0, 12)
+        .map(e => `${teil(e)} sichtbar=${da(e)} text=${eigen(e).length} eltern=${eltern(e) ? teil(eltern(e)) : ''}`),
+    }),
     adresse: () => window === window.top ? location.href : null,
     karten: sel => { const k = karten(sel).map(x => x.name); return k.length ? k : null; },
-    scrollen: sel => { const k = [...document.querySelectorAll(sel)]; if (!k.length) return null; k.pop().scrollIntoView(); return true; },
+    scrollen: sel => { const k = tief(sel); if (!k.length) return null; k.pop().scrollIntoView(); return true; },
     gelernt: () => { const g = gelernt; gelernt = null; return g; },
-    menue_auf: (sel, name) => { const k = einer(sel, name); if (!k) return null; klick(k.punkte); return true; },
+    menue_auf: (sel, name) => { const k = einer(sel, name); if (!k) return null; merkeVorher(); klick(k.punkte); return true; },
     menue_da: t => menuepunkt(t) ? true : null,
     menue_klick: t => { const e = ERLAUBT.includes(t) && menuepunkt(t); if (!e) return null; klick(e); return true; },
     titel_klick: (sel, name) => { const k = einer(sel, name); if (!k) return null; klick(k.titel); return true; },
@@ -88,8 +129,9 @@ if (!window.__steuerakte) {
     escape: () => { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, composed: true})); return true; },
     texte: () => {
       const w = alle('[role=dialog],[role=alertdialog],dialog[open],.modal,[aria-modal=true]').pop() || document.body, aus = [];
-      document.querySelectorAll('[data-sa-nr]').forEach(e => e.removeAttribute('data-sa-nr'));
-      for (const e of w.querySelectorAll('*')) {
+      tief('[data-sa-nr]').forEach(e => e.removeAttribute('data-sa-nr'));
+      for (const e of tief('*', w)) {
+        if (e.id === 'steuerakte-hinweis') continue;
         const option = e.tagName === 'OPTION';
         if (!option && (!da(e) || /^(SCRIPT|STYLE|SELECT)$/.test(e.tagName))) continue;
         const t = eng([...e.childNodes].filter(k => k.nodeType === 3).map(k => k.data).join(' '));
@@ -98,7 +140,7 @@ if (!window.__steuerakte) {
       return aus.length ? aus : null;
     },
     waehlen: (nr, text) => {
-      const e = document.querySelector(`[data-sa-nr="${nr}"]`);
+      const e = tief(`[data-sa-nr="${nr}"]`)[0];
       if (!e || eng([...e.childNodes].filter(k => k.nodeType === 3).map(k => k.data).join(' ')) !== text) return null;
       if (e.tagName === 'OPTION') { const s = e.closest('select'); s.selectedIndex = e.index; s.dispatchEvent(new Event('input', {bubbles: true})); s.dispatchEvent(new Event('change', {bubbles: true})); }
       else klick(e);

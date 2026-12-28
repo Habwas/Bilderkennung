@@ -45,7 +45,8 @@ class Erweiterung:
         self.punkte = einstellungen().get("punkte", "")
         self.auftraege: queue.Queue = queue.Queue()
         self.antworten: queue.Queue = queue.Queue()
-        self.nummern, self.zuletzt, self.verbunden, self.zu = itertools.count(1), 0.0, threading.Event(), False
+        self.nummern, self.zuletzt, self.verbunden, self.zu, self.gruss = itertools.count(1), 0.0, threading.Event(), False, {}
+        self._gefragt = False
         self.schluessel = secrets.token_urlsafe(32)
         ich = self
 
@@ -63,6 +64,7 @@ class Erweiterung:
                 ich.zuletzt = time.monotonic()
                 antwort: dict = {}
                 if self.path == "/hallo":
+                    ich.gruss = daten
                     ich.verbunden.set()
                 elif self.path == "/antwort":
                     ich.antworten.put(daten)
@@ -93,11 +95,25 @@ class Erweiterung:
     def pages(self) -> list:
         return [_Seite(self)]
 
-    def verbinden(self) -> None:
+    def verbinden(self, melden=lambda text: None) -> None:
         bericht.schritt("wartet")
-        while not self.verbunden.wait(0.3):
-            if self.abbruch():
-                raise PortalFehler("Angehalten.")
+        soll = json.loads((ORDNER / "manifest.json").read_text("utf-8"))["version"]
+        while True:
+            while not self.verbunden.wait(0.3):
+                if self.abbruch():
+                    raise PortalFehler("Angehalten.")
+            self.verbunden.clear()
+            if self.gruss.get("version") != soll:
+                raise PortalFehler("Die Erweiterung in Edge ist noch die alte. Bitte edge://extensions öffnen, bei „Steuerakte sortieren“ auf „Neu laden“ "
+                                   "klicken, die ADDISON-Seite mit F5 neu laden und wieder auf Start klicken.")
+            if not self.gruss.get("fremd") or self._gefragt:
+                break
+            self._gefragt = True  # nur einmal: Wer ablehnt, soll trotzdem weiterkommen
+            bericht.schritt("Eingebettete Seite braucht Erlaubnis")
+            text = "Bitte noch einmal auf das Symbol „Steuerakte sortieren“ klicken und die Frage von Edge mit „Zulassen“ beantworten."
+            melden(text)
+            self.ruf("hinweis", text)
+        self.ruf("hinweis", "")
         bericht.schritt("Erweiterung verbunden")
 
     def schliessen(self) -> None:
@@ -151,26 +167,53 @@ class Erweiterung:
         r = self.ruf("karten", self.punkte) if self.punkte else []
         return (r[0]["rahmen"], r[0]["wert"]) if r else None
 
-    def lernen(self, abbruch=lambda: False, sekunden: float = 300) -> None:
+    def lernen(self, abbruch=lambda: False, sekunden: float = 300, melden=lambda text: None) -> None:
+        """Wartet auf den ersten Klick auf die drei Punkte und sagt in Edge und im Programm, woran es hängt."""
+        def sagen(text: str) -> None:
+            melden(text)
+            self.ruf("hinweis", text)
+
         bericht.schritt("Warte auf Klick auf die drei Punkte")
         self.ruf("gelernt")  # ab hier hört die Seite auf Klicks
         if self.ruf("menue_da", "Verschieben"):
             self.ruf("escape")  # zu früh geöffnet: schließen, damit der nächste Klick zählt
-        ende = time.monotonic() + sekunden
-        while time.monotonic() < ende and not abbruch():
+        sagen("Bitte jetzt bei einem Beleg einmal auf die drei Punkte (⋮) klicken.")
+        start, berichte, erinnert = time.monotonic(), 0, False
+        while time.monotonic() - start < sekunden and not abbruch():
             if r := self.ruf("gelernt"):
-                time.sleep(0.8)
-                if self.ruf("menue_da", "Verschieben") and self.ruf("menue_da", "Herunterladen"):
-                    self.punkte = r[0]["wert"]
-                    if self._liste():
-                        merken(punkte=self.punkte)
-                        self.ruf("escape")
-                        time.sleep(0.4)
-                        return
-                    self.punkte = ""
+                sel = r[0]["wert"]
+                menue = self._bis(lambda: self.ruf("menue_da", "Verschieben") and self.ruf("menue_da", "Herunterladen"), 3)
+                self.punkte = sel if menue else ""
+                if menue and self._liste():
+                    merken(punkte=sel)
+                    self.ruf("escape")
+                    self.ruf("hinweis", "")
+                    time.sleep(0.4)
+                    return
+                self.punkte = ""
+                grund = "Belege neben den drei Punkten nicht lesbar" if menue else "Menü nach dem Klick nicht erkannt"
+                if berichte < 3:
+                    berichte += 1
+                    self._diagnose(grund, sel)
+                sagen(f"Klick gesehen, aber: {grund}. Waren es die drei Punkte bei einem Beleg? Sonst bitte noch einmal. "
+                      "Falls es wieder nicht geht: im Programm auf „Fehlerbericht“.")
+            elif not erinnert and time.monotonic() - start > 40:
+                erinnert = True
+                self._diagnose("Seit 40 Sekunden kein Klick angekommen", "")
+                sagen("Es kommt kein Klick an. Bitte die Seite mit F5 neu laden, im Programm neu auf Start und dann in genau diesem Tab auf das Symbol klicken.")
             bericht.schritt("Warte auf Klick auf die drei Punkte")
             time.sleep(0.3)
+        self.ruf("hinweis", "")
         raise PortalFehler("Die drei Punkte wurden nicht erkannt.")
+
+    def _diagnose(self, grund: str, sel: str) -> None:
+        bericht.schritt(f"{grund}; Merkmal: {bericht.technisch(sel) or '-'}; fremde Rahmen: {self.gruss.get('fremd', 0)}")
+        for r in self.ruf("diagnose", sel):
+            w = r["wert"]
+            bericht.schritt(f"Rahmen {r['rahmen']}: Treffer {w['treffer']}, Belege {w['karten']}, gekapselt {w['gekapselt']}, eingebettet {w['rahmen']}")
+            for m in w["menue"]:
+                bericht.schritt(f"  Menütext: {bericht.technisch(m)}")
+        bericht.schreiben(grund, seiten=self.pages)
 
     def namen(self) -> list[str]:
         self._bis(self._liste, 5)

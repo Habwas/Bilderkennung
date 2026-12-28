@@ -2,7 +2,6 @@
 
 import json
 import threading
-import urllib.error
 import urllib.request
 
 import pytest
@@ -14,17 +13,31 @@ from steuerakte import bericht, erweiterung, kategorien, portal
 from testdaten.test_portal import server  # noqa: F401
 
 
-def test_ablauf(server, tmp_path, monkeypatch):  # noqa: F811
+# Macht den Nachbau schwieriger: Belege und Menü gekapselt, Symbol als Text im Menü, Menü öffnet schon beim Drücken
+SCHWER = '''() => {
+  const m = document.getElementById('liste'), wirt = document.createElement('app-liste'); m.replaceWith(wirt);
+  wirt.attachShadow({mode: 'open'}).append(m);
+  const mw = document.createElement('app-menue'), menu_ = document.getElementById('menu'); menu_.replaceWith(mw);
+  mw.attachShadow({mode: 'open'}).innerHTML = '<style>.menu{display:none}.auf{display:block}</style>'; mw.shadowRoot.append(menu_); menu_.removeAttribute('role');
+  const f = document.createElement('iframe'); f.src = 'https://fremd.invalid/'; f.width = 400; f.height = 300; document.body.append(f);
+  const alt = document.getElementById.bind(document); document.getElementById = i => i === 'liste' ? m : i === 'menu' ? menu_ : alt(i);
+  new MutationObserver(() => menu_.querySelectorAll('[role]').forEach(b => { b.removeAttribute('role'); b.innerHTML = '<i>icon_x</i> ' + b.textContent; })).observe(menu_, {childList: true});
+  m.addEventListener('pointerdown', e => { const b = e.target.closest('.punkt'); if (b) b.onclick(); }, true);
+}'''
+
+
+@pytest.mark.parametrize("art", ["einfach", "schwer"])
+def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(bericht, "DATEI", tmp_path / "Fehlerbericht.txt")
     e, ergebnis = erweiterung.Erweiterung(), {}
     v = json.loads(e.datei.read_text("utf-8"))
-    with pytest.raises(urllib.error.HTTPError):  # ohne Schlüssel kommt niemand hinein
+    with pytest.raises(OSError):  # ohne Schlüssel kommt niemand hinein
         urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{v['port']}/hallo", b"{}"))
 
     def arbeiten():
         try:
-            e.verbinden()
+            e.verbinden(lambda text: ergebnis.update(nochmal=True))
             e.lernen(sekunden=15)
             ergebnis["namen"] = e.namen()
             ergebnis["datei"] = e.herunterladen("IMG_1.pdf", tmp_path, 1).read_bytes()[:4]
@@ -47,20 +60,27 @@ def test_ablauf(server, tmp_path, monkeypatch):  # noqa: F811
         dienst = k.service_workers[0] if k.service_workers else k.wait_for_event("serviceworker", timeout=10000)
         s = k.new_page()
         s.goto(f"{server}/zeile")
+        if art == "schwer":
+            s.evaluate(SCHWER)
         s.locator("main .punkt").first.click()  # Menü ist schon offen, bevor die Erweiterung zuhört
         faden = threading.Thread(target=arbeiten, daemon=True)
         faden.start()
-        dienst.evaluate("async u => { const t = (await chrome.tabs.query({})).find(t => (t.url || '').startsWith(u)); starten(t); }", server)
+        start = "async u => { const t = (await chrome.tabs.query({})).find(t => (t.url || '').startsWith(u)); starten(t); }"
+        dienst.evaluate(start, server)
         for _ in range(110):
             if ergebnis.get("ende"):
                 break
-            if "namen" not in ergebnis and not s.evaluate("document.querySelector('.menu.auf') !== null"):
+            if ergebnis.pop("nochmal", False):  # eingebettete fremde Seite: Der Mensch klickt noch einmal auf das Symbol
+                ergebnis["gefragt"] = True
+                dienst.evaluate(start, server)
+            if "namen" not in ergebnis and not s.evaluate("document.getElementById('menu').classList.contains('auf')"):
                 s.locator("main .punkt").first.click()
             s.wait_for_timeout(500)
         log = s.evaluate("log")
         e.schliessen()
         k.close()
     assert "fehler" not in ergebnis, ergebnis
+    assert ergebnis.get("gefragt", False) == (art == "schwer")
     assert ergebnis["namen"] == ["IMG_1.pdf", "Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"] and ergebnis["datei"] == b"%PDF"
     assert "->Sonderausgaben/Spenden und Mitgliedsbeiträge" in log and "nicht eindeutig" in ergebnis["unbekannt"]
     assert {x for x in log if not x.startswith("->")} == {"Herunterladen", "Verschieben"}

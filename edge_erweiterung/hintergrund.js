@@ -1,5 +1,15 @@
 // Holt Aufträge vom Programm auf diesem Rechner und führt sie im angeklickten Tab aus.
 let lauf = 0;
+const fehlt = {};  // je Tab: Adressen eingebetteter Rahmen, für die Edge noch eine Erlaubnis braucht
+
+// Eingebettete Seiten einer anderen Adresse gibt Edge erst nach Rückfrage frei
+async function fremdeRahmen(tabId) {
+  const r = await chrome.scripting.executeScript({target: {tabId, allFrames: true}, func: () =>
+    [...document.querySelectorAll('iframe,frame')].filter(f => { const g = f.getBoundingClientRect(); return g.width > 250 && g.height > 150 && /^https:/.test(f.src) && new URL(f.src).origin !== location.origin; }).map(f => new URL(f.src).origin + '/*')});
+  const aus = [];
+  for (const o of new Set(r.flatMap(x => x.result || []))) if (!await chrome.permissions.contains({origins: [o]})) aus.push(o);
+  return aus;
+}
 
 const zeichen = (text, titel, farbe = '#2c7a4b') => {
   chrome.action.setBadgeText({text});
@@ -33,10 +43,15 @@ async function ausfuehren(tabId, a) {
 
 async function starten(tab) {
   const ich = ++lauf;
+  // Muss vor jedem Warten stehen, sonst zählt es für Edge nicht mehr als Klick
+  if (fehlt[tab.id]) { const origins = fehlt[tab.id]; delete fehlt[tab.id]; try { await chrome.permissions.request({origins}); } catch {} }
+  let fremd = [];
+  try { fremd = await fremdeRahmen(tab.id); } catch {}
+  if (fremd.length) fehlt[tab.id] = fremd;
   let senden;
   try {
     senden = await verbindung();
-    const r = await senden('/hallo');
+    const r = await senden('/hallo', {version: chrome.runtime.getManifest().version, fremd: fremd.length});
     if (!r.ok) throw new Error('Schlüssel');
   } catch {
     zeichen('!', 'Bitte zuerst im Programm „Steuerakte sortieren“ auf Start klicken.', '#b3261e');
