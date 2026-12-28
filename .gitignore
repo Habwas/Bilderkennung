@@ -21,3 +21,6 @@ testdaten/ausgabe/
 # Berichte vom Kanzleirechner
 Fehlerbericht.txt
 addison_aufnahme/Aufnahme *.txt
+
+# Verbindung zwischen Programm und Edge-Erweiterung, entsteht bei jedem Start neu
+edge_erweiterung/verbindung.json

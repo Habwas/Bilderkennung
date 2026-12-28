@@ -1,0 +1,303 @@
+"""ADDISON Direkt über die Edge-Erweiterung bedienen, in der Seite, in der der Mensch schon angemeldet ist.
+
+Das Programm wartet auf 127.0.0.1 auf die Erweiterung. Ein zufälliger Schlüssel, der nur in deren Ordner steht, hält
+andere Programme und Webseiten fern. Hier wird entschieden und gewartet, die Erweiterung macht nur einzelne Handgriffe.
+"""
+
+from __future__ import annotations
+
+import http.server
+import itertools
+import json
+import queue
+import re
+import secrets
+import shutil
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from . import bericht, kategorien
+from .erkennen import ENDUNGEN
+from .portal import _ENDUNG, PortalFehler, einstellungen, merken, ziel_finden
+
+ORDNER = Path(__file__).resolve().parent.parent / "edge_erweiterung"
+WARTEN = 10.0
+VERLOREN = 45.0  # Sekunden ohne Lebenszeichen der Erweiterung
+
+
+class _Seite:
+    """So sieht der Fehlerbericht die Seite."""
+
+    url = "http"
+
+    def __init__(self, e: "Erweiterung"):
+        self.frames, self._e = [self], e
+
+    def evaluate(self, _js: str) -> list[dict]:
+        return [z for r in self._e.ruf("aufbau") for z in r["wert"]]
+
+
+class Erweiterung:
+    def __init__(self, abbruch=lambda: False):
+        self.abbruch = abbruch
+        self.punkte = einstellungen().get("punkte", "")
+        self.auftraege: queue.Queue = queue.Queue()
+        self.antworten: queue.Queue = queue.Queue()
+        self.nummern, self.zuletzt, self.verbunden, self.zu = itertools.count(1), 0.0, threading.Event(), False
+        self.schluessel = secrets.token_urlsafe(32)
+        ich = self
+
+        class Anfrage(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                laenge = int(self.headers.get("content-length") or 0)
+                erlaubt = secrets.compare_digest(self.headers.get("X-Schluessel", "").encode(), ich.schluessel.encode())
+                if not erlaubt or self.headers.get("host", "").split(":")[0] != "127.0.0.1" or laenge > 20_000_000:
+                    self.send_error(403)
+                    return
+                daten = json.loads(self.rfile.read(laenge) or b"{}")
+                ich.zuletzt = time.monotonic()
+                antwort: dict = {}
+                if self.path == "/hallo":
+                    ich.verbunden.set()
+                elif self.path == "/antwort":
+                    ich.antworten.put(daten)
+                elif self.path == "/auftrag":
+                    try:
+                        antwort = {"was": "ende"} if ich.zu else ich.auftraege.get(timeout=10)
+                    except queue.Empty:
+                        antwort = {"was": "nichts"}
+                    ich.zuletzt = time.monotonic()
+                inhalt = json.dumps(antwort).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(inhalt)))
+                self.end_headers()
+                self.wfile.write(inhalt)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Anfrage)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.datei = ORDNER / "verbindung.json"
+        self.datei.write_text(json.dumps({"port": self.server.server_port, "schluessel": self.schluessel}), "utf-8")
+
+    @property
+    def kontext(self):
+        return self
+
+    @property
+    def pages(self) -> list:
+        return [_Seite(self)]
+
+    def verbinden(self) -> None:
+        bericht.schritt("wartet")
+        while not self.verbunden.wait(0.3):
+            if self.abbruch():
+                raise PortalFehler("Angehalten.")
+        bericht.schritt("Erweiterung verbunden")
+
+    def schliessen(self) -> None:
+        self.zu = True
+        self.auftraege.put({"was": "ende"})
+        time.sleep(0.5)
+        self.server.shutdown()
+        self.server.server_close()
+
+    def pause(self, sekunden: float) -> None:
+        time.sleep(sekunden)
+
+    # --- Aufträge ---
+
+    def _auftrag(self, **a):
+        if time.monotonic() - self.zuletzt > VERLOREN:
+            raise PortalFehler("Die Verbindung zu Edge ist abgerissen. Bitte neu auf Start und dann auf das Symbol in Edge klicken.")
+        nr = next(self.nummern)
+        self.auftraege.put({"nr": nr, **a})
+        ende = time.monotonic() + 30
+        while time.monotonic() < ende:
+            try:
+                r = self.antworten.get(timeout=1)
+            except queue.Empty:
+                continue
+            if r.get("nr") != nr:
+                continue  # verspätete Antwort auf einen aufgegebenen Auftrag
+            if "fehler" in r:
+                if re.search(r"(?i)cannot access|permission|no tab", r["fehler"]):
+                    raise PortalFehler("Edge gibt die Seite nicht mehr frei. Bitte neu auf Start und dann auf das Symbol in Edge klicken.")
+                return None  # z. B. weil die Seite gerade neu lädt
+            return r.get("ergebnis")
+        raise PortalFehler("Edge antwortet nicht.")
+
+    def ruf(self, name: str, *werte, rahmen: int | None = None) -> list[dict]:
+        """Ein Handgriff aus seite.js, ohne rahmen in allen Rahmen der Seite."""
+        return self._auftrag(was="seite", name=name, werte=list(werte), rahmen=rahmen) or []
+
+    def _bis(self, frage, sekunden: float = WARTEN):
+        ende = time.monotonic() + sekunden
+        while True:
+            if ergebnis := frage():
+                return ergebnis
+            if time.monotonic() > ende:
+                return None
+            time.sleep(0.25)
+
+    # --- Die Liste ---
+
+    def _liste(self) -> tuple[int, list[str]] | None:
+        r = self.ruf("karten", self.punkte) if self.punkte else []
+        return (r[0]["rahmen"], r[0]["wert"]) if r else None
+
+    def lernen(self, abbruch=lambda: False, sekunden: float = 300) -> None:
+        bericht.schritt("Warte auf Klick auf die drei Punkte")
+        self.ruf("gelernt")  # ab hier hört die Seite auf Klicks
+        if self.ruf("menue_da", "Verschieben"):
+            self.ruf("escape")  # zu früh geöffnet: schließen, damit der nächste Klick zählt
+        ende = time.monotonic() + sekunden
+        while time.monotonic() < ende and not abbruch():
+            if r := self.ruf("gelernt"):
+                time.sleep(0.8)
+                if self.ruf("menue_da", "Verschieben") and self.ruf("menue_da", "Herunterladen"):
+                    self.punkte = r[0]["wert"]
+                    if self._liste():
+                        merken(punkte=self.punkte)
+                        self.ruf("escape")
+                        time.sleep(0.4)
+                        return
+                    self.punkte = ""
+            bericht.schritt("Warte auf Klick auf die drei Punkte")
+            time.sleep(0.3)
+        raise PortalFehler("Die drei Punkte wurden nicht erkannt.")
+
+    def namen(self) -> list[str]:
+        self._bis(self._liste, 5)
+        vorher = -1
+        while (jetzt := self._liste()) and len(jetzt[1]) != vorher:
+            vorher = len(jetzt[1])
+            self.ruf("scrollen", self.punkte, rahmen=jetzt[0])
+            time.sleep(0.8)
+        return jetzt[1] if jetzt else []
+
+    def _rahmen(self, name: str) -> int:
+        """Der Rahmen mit diesem einen Beleg."""
+        fund = self._bis(lambda: (x := self._liste()) and name in x[1] and x)
+        if not fund:
+            raise PortalFehler("Der Beleg ist in der Liste nicht mehr zu finden.")
+        if fund[1].count(name) > 1:
+            raise PortalFehler("Mehrere Belege heißen gleich, bitte von Hand.")
+        return fund[0]
+
+    def _menue(self, name: str, punkt: str) -> None:
+        rahmen = self._rahmen(name)
+        bericht.schritt(f"Menü öffnen für „{punkt}“")
+        if not self.ruf("menue_auf", self.punkte, name, rahmen=rahmen):
+            raise PortalFehler("Das Menü des Belegs ließ sich nicht öffnen.")
+        da = self._bis(lambda: self.ruf("menue_da", punkt))
+        if not da or not self.ruf("menue_klick", punkt, rahmen=da[0]["rahmen"]):
+            self.ruf("escape")
+            raise PortalFehler(f"Im Menü fehlt „{punkt}“.")
+
+    # --- Herunterladen ---
+
+    def herunterladen(self, name: str, ordner: Path, nummer: int) -> Path:
+        seit = (datetime.now(timezone.utc) - timedelta(milliseconds=50)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        self._menue(name, "Herunterladen")
+        bericht.schritt("Warte auf den Download")
+        ende = time.monotonic() + 90
+        while time.monotonic() < ende:
+            time.sleep(0.4)
+            neu = self._auftrag(was="downloads", seit=seit) or []
+            if len(neu) > 1:
+                raise PortalFehler("Es liefen mehrere Downloads gleichzeitig.")
+            if neu and neu[0]["stand"] == "interrupted":
+                raise PortalFehler("Edge hat den Download abgebrochen.")
+            if neu and neu[0]["stand"] == "complete":
+                quelle = Path(neu[0]["datei"])
+                endung = quelle.suffix.lower()
+                ziel = ordner / f"{nummer:03d}{endung if endung in ENDUNGEN or re.fullmatch(r'\.\w{1,5}', endung) else '.pdf'}"
+                shutil.copyfile(quelle, ziel)
+                self._auftrag(was="download_weg", id=neu[0]["id"])  # der Beleg soll nicht im Download-Ordner liegen bleiben
+                return ziel
+        raise PortalFehler("Es kam kein Download an. Falls sich die PDF in einem Tab öffnet: In Edge unter edge://settings/content/pdfDocuments "
+                           "„PDF-Dateien immer herunterladen“ einschalten.")
+
+    # --- Umbenennen ---
+
+    def umbenennen(self, alt: str, neu: str) -> str:
+        if _ENDUNG.sub("", alt) == neu:
+            return alt
+        rahmen = self._rahmen(alt)
+        vorher = self.ruf("adresse")
+        bericht.schritt("Umbenennen: Beleg öffnen")
+        if not self.ruf("titel_klick", self.punkte, alt, rahmen=rahmen):
+            raise PortalFehler("Der Beleg ließ sich nicht öffnen.")
+        try:
+            feld = self._bis(lambda: self.ruf("feld_da", alt), 1.5)
+            if not feld:
+                self._bis(lambda: self.ruf("bezeichnung_klick"), 8)
+                feld = self._bis(lambda: self.ruf("feld_da", alt), 4)
+            if not feld:
+                bericht.schreiben("Feld „Bezeichnung“ nicht gefunden", seiten=self.pages)
+                raise PortalFehler("Das Feld „Bezeichnung“ mit dem bisherigen Namen wurde nicht gefunden.")
+            bericht.schritt("Umbenennen: Feld gefunden")
+            if not self.ruf("feld_setzen", alt, neu, rahmen=feld[0]["rahmen"]):
+                raise PortalFehler("Der neue Name ließ sich nicht eintragen.")
+            time.sleep(0.3)
+            self.ruf("speichern", rahmen=feld[0]["rahmen"])
+            time.sleep(1)
+        finally:
+            self._zurueck(vorher)
+        fertig = self._bis(lambda: [n for n in (self._liste() or (0, []))[1] if _ENDUNG.sub("", n) == neu])
+        if not fertig:
+            raise PortalFehler("Der neue Name steht nicht in der Liste, bitte nachsehen.")
+        return fertig[0]
+
+    def _zurueck(self, vorher: list[dict]) -> None:
+        bericht.schritt("Zurück zur Liste")
+        jetzt = self._bis(lambda: self.ruf("adresse"))
+        if vorher and jetzt and jetzt[0]["wert"] != vorher[0]["wert"]:
+            self._auftrag(was="zurueck")
+        elif not self.ruf("schliessen"):
+            self.ruf("escape")
+        time.sleep(0.5)
+        if not self._bis(self._liste):
+            raise PortalFehler("Die Liste der Belege ist nicht wieder aufgegangen.")
+
+    # --- Verschieben ---
+
+    def verschieben(self, name: str, k: kategorien.Kategorie, wer: str) -> None:
+        self._menue(name, "Verschieben")
+        bericht.schritt("Verschieben: Bereich suchen")
+
+        def suchen():
+            for r in self.ruf("texte"):
+                if ziel := ziel_finden(r["wert"], k, wer):
+                    return r["rahmen"], ziel
+            return None
+
+        fund = self._bis(suchen, 6)
+        if not fund:
+            bericht.schreiben(f"Bereich nicht gefunden: {k.schluessel}", seiten=self.pages)
+            self._abbrechen()
+            raise PortalFehler("Der Bereich ist in der Liste „Verschieben“ nicht eindeutig zu finden.")
+        rahmen, ziel = fund
+        if not self.ruf("waehlen", ziel["nr"], ziel["text"], rahmen=rahmen):
+            self._abbrechen()
+            raise PortalFehler("Der Bereich ließ sich nicht auswählen.")
+        bericht.schritt("Verschieben: bestätigen")
+        time.sleep(0.4)
+        if not self._bis(lambda: self.ruf("verschieben_knopf", rahmen=rahmen), 5):
+            self._abbrechen()
+            raise PortalFehler("Der Knopf „Verschieben“ ist nicht anklickbar.")
+        # Leere Liste zählt erst, wenn der Dialog zu ist: Beim letzten Beleg ist sie danach wirklich leer
+        if not self._bis(lambda: name not in (self._liste() or (0, []))[1]):
+            self._abbrechen()
+            raise PortalFehler("Der Beleg liegt noch im alten Ordner, bitte nachsehen.")
+
+    def _abbrechen(self) -> None:
+        if not self.ruf("abbrechen"):
+            self.ruf("escape")
+        time.sleep(0.3)
