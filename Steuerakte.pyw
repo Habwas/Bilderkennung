@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, simpledialog
 
 import ttkbootstrap as ttk
 
-from steuerakte import ablage, bericht, erkennen, kategorien, mandant
+from steuerakte import ablage, anmeldung, bericht, erkennen, kategorien, mandant
 
 SPALTEN = {"original": ("Original", 200), "name": ("Neuer Name", 300), "bereich": ("Bereich", 330), "hinweise": ("Bitte prüfen", 300)}
 
@@ -42,16 +42,19 @@ class Fenster(ttk.Window):
         self.wahl.pack(side="left", padx=6)
         self.gemeldet = False
         self.portal_belege: queue.Queue | None = None  # Aufträge an den Browser, solange er offen ist
+        start = ttk.Frame(self, padding=(10, 0, 10, 6))
+        start.pack(fill="x")
         self.knoepfe = [
-            ttk.Button(oben, text="▶ Start", command=self.start, bootstyle="success"),
+            ttk.Button(start, text="▶ Start", command=self.start, bootstyle="success"),
+            ttk.Button(start, text="Anmeldung …", command=self.anmeldung_fenster),
+            ttk.Button(start, text="Ordner lesen …", command=self.ordner_waehlen),
+            ttk.Button(start, text="Dateien lesen …", command=self.dateien_waehlen),
             ttk.Button(oben, text="Neu …", command=lambda: self.mandant_fenster(mandant.Mandant())),
             ttk.Button(oben, text="Bearbeiten …", command=self.mandant_bearbeiten),
-            ttk.Button(oben, text="Ordner lesen …", command=self.ordner_waehlen),
-            ttk.Button(oben, text="Dateien lesen …", command=self.dateien_waehlen),
         ]
         for k in self.knoepfe:
             k.pack(side="left", padx=3)
-        self.abbruch = ttk.Button(oben, text="Anhalten", command=self.anhalten, state="disabled")
+        self.abbruch = ttk.Button(start, text="Anhalten", command=self.anhalten, state="disabled")
         self.abbruch.pack(side="left", padx=3)
 
         self.status = tk.StringVar(value="Auf Start klicken. Einen Mandanten anzulegen ist nicht nötig, hilft aber bei Kindern, Konten und Objekten.")
@@ -194,6 +197,51 @@ class Fenster(ttk.Window):
         self.portal_belege = queue.Queue()
         threading.Thread(target=self.portal_arbeiten, args=(portal, adresse, m, self.portal_belege), daemon=True).start()
 
+    def anmeldung_fenster(self) -> None:
+        try:
+            from steuerakte import portal
+        except ImportError:
+            messagebox.showerror("Anmeldung", "Es fehlt noch ein Paket. Bitte Steuerakte-Einrichten.bat starten.")
+            return
+        alt = anmeldung.laden()
+        f = ttk.Toplevel(title="Anmeldung bei ADDISON Direkt")
+        f.transient(self)
+        r = ttk.Frame(f, padding=14)
+        r.pack(fill="both", expand=True)
+        felder = []
+        for i, (titel, wert) in enumerate((("Adresse des Portals", portal.einstellungen().get("adresse", "")), ("Benutzername", alt.benutzer if alt else ""), ("Passwort", ""))):
+            ttk.Label(r, text=titel).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=4)
+            feld = ttk.Entry(r, width=48, show="•" if i == 2 else "")
+            feld.insert(0, wert)
+            feld.grid(row=i, column=1, pady=4)
+            felder.append(feld)
+        ttk.Label(r, wraplength=480, text="Wird verschlüsselt auf diesem Rechner gespeichert. Nur dein Windows-Konto kann es öffnen. "
+                  "Sperr den Rechner, wenn du weggehst.").grid(row=3, column=0, columnspan=2, sticky="w", pady=6)
+
+        def sichern() -> None:
+            benutzer, passwort = felder[1].get().strip(), felder[2].get()
+            try:
+                adresse = portal.adresse_pruefen(felder[0].get())
+                if not benutzer or not passwort:
+                    raise portal.PortalFehler("Bitte Benutzername und Passwort eintragen.")
+                anmeldung.speichern(anmeldung.Zugang(benutzer, passwort, [portal.urlsplit(adresse).hostname]))
+                portal.merken(adresse=adresse)
+            except (portal.PortalFehler, OSError) as e:
+                messagebox.showerror("Anmeldung", str(e), parent=f)
+                return
+            self.status.set("Anmeldung gespeichert. Jetzt auf Start klicken.")
+            f.destroy()
+
+        def weg() -> None:
+            anmeldung.loeschen()
+            self.status.set("Die gespeicherte Anmeldung ist gelöscht.")
+            f.destroy()
+
+        ttk.Button(r, text="Speichern", command=sichern).grid(row=4, column=1, sticky="e", pady=(8, 0))
+        if anmeldung.datei().exists():
+            ttk.Button(r, text="Gespeicherte Anmeldung löschen", command=weg).grid(row=4, column=0, sticky="w", pady=(8, 0))
+        f.grab_set()
+
     def anhalten(self) -> None:
         self.stopp.set()
         if self.portal_belege:
@@ -205,7 +253,19 @@ class Fenster(ttk.Window):
         with tempfile.TemporaryDirectory(prefix="steuerakte_", ignore_cleanup_errors=True) as ordner:
             try:
                 p = portal.Portal(adresse)
-                self.post.put(("frage", (auftraege, "Im neuen Browserfenster:\n\n1. Anmelden\n"
+                if zugang := anmeldung.laden():
+                    self.post.put(("status", "Die Anmeldung wird eingetragen …"))
+                    bekannt = list(zugang.seiten)
+
+                    def vertrauen(seite: str) -> bool:
+                        self.post.put(("vertrauen", (auftraege, seite)))
+                        return self.naechster(p, auftraege)[0] == "ja"
+
+                    p.anmelden(zugang, vertrauen)
+                    if zugang.seiten != bekannt:
+                        anmeldung.speichern(zugang)
+                    del zugang
+                self.post.put(("frage", (auftraege, "Im neuen Browserfenster:\n\n1. Anmelden, falls noch nötig (z. B. mit dem Code vom Handy)\n"
                                          f"2. Den Mandanten {f'„{m.name}“ ' if m.name else ''}öffnen\n3. Den Ordner mit den nicht zugeordneten Belegen öffnen "
                                          "(„Sonstiges“)\n\nSiehst du dort die Belege? Dann hier auf OK klicken.")))
                 while (was := self.naechster(p, auftraege))[0] == "weiter":
@@ -357,6 +417,10 @@ class Fenster(ttk.Window):
                 self.status.set("Bitte im Browser anmelden und den Ordner öffnen.")
                 auftraege, text = inhalt
                 auftraege.put(("weiter",) if messagebox.askokcancel("ADDISON Direkt", text) else ("ende",))
+            elif art == "vertrauen":
+                auftraege, seite = inhalt
+                auftraege.put(("ja",) if messagebox.askyesno("Anmeldung", f"Die Anmeldung läuft über diese Seite:\n\n{seite}\n\nKennst du sie von der "
+                                                             "Anmeldung bei ADDISON? Nur dann Ja: Dort wird dein Passwort eingetragen.", default="no") else ("nein",))
             elif art == "portal_bereit":
                 self.schalten(False)
                 self.einsortieren_knopf.configure(state="normal")
