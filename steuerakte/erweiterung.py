@@ -24,6 +24,7 @@ from .portal import _ENDUNG, PortalFehler, einstellungen, merken, ziel_finden
 
 ORDNER = Path(__file__).resolve().parent.parent / "edge_erweiterung"
 WARTEN = 10.0
+LIEGEN_LASSEN = 90.0  # so lange bleibt ein Download liegen, weil Edge ihn oft gleich in Adobe öffnet
 VERLOREN = 45.0  # Sekunden ohne Lebenszeichen der Erweiterung
 
 
@@ -47,6 +48,8 @@ class Erweiterung:
         self.antworten: queue.Queue = queue.Queue()
         self.nummern, self.zuletzt, self.verbunden, self.zu, self.gruss = itertools.count(1), 0.0, threading.Event(), False, {}
         self._gefragt = False
+        # Eigene Downloads, die noch gelöscht werden müssen, auch vom letzten Mal: [Nummer, Datei, Zeitpunkt]
+        self.geladen: list[list] = einstellungen().get("geladen", [])
         self.schluessel = secrets.token_urlsafe(32)
         ich = self
 
@@ -117,11 +120,27 @@ class Erweiterung:
         bericht.schritt("Erweiterung verbunden")
 
     def schliessen(self) -> None:
+        if self.zuletzt:
+            self.aufraeumen(0)
         self.zu = True
         self.auftraege.put({"was": "ende"})
         time.sleep(0.5)
         self.server.shutdown()
         self.server.server_close()
+
+    def aufraeumen(self, alter: float = LIEGEN_LASSEN) -> None:
+        """Löscht die eigenen Downloads. Was Adobe noch offen hält, kommt beim nächsten Mal dran."""
+        rest = []
+        for i, (nr, datei, zeit) in enumerate(self.geladen):
+            try:
+                weg = time.time() - zeit >= alter and self._auftrag(was="download_weg", id=nr, datei=datei)
+            except PortalFehler:
+                rest += self.geladen[i:]
+                break
+            if not weg:
+                rest.append([nr, datei, zeit])
+        self.geladen = rest
+        merken(geladen=rest)
 
     def pause(self, sekunden: float) -> None:
         time.sleep(sekunden)
@@ -262,7 +281,12 @@ class Erweiterung:
                 endung = quelle.suffix.lower()
                 ziel = ordner / f"{nummer:03d}{endung if endung in ENDUNGEN or re.fullmatch(r'\.\w{1,5}', endung) else '.pdf'}"
                 shutil.copyfile(quelle, ziel)
-                self._auftrag(was="download_weg", id=neu[0]["id"])  # der Beleg soll nicht im Download-Ordner liegen bleiben
+                self.geladen.append([neu[0]["id"], neu[0]["datei"], time.time()])
+                self.aufraeumen()  # frühere Belege sollen nicht im Download-Ordner liegen bleiben
+                anfang = ziel.read_bytes()[:1024]
+                if ziel.suffix == ".pdf" and b"%PDF" not in anfang:
+                    art = "leere Datei" if not anfang else "Webseite" if b"<html" in anfang.lower() or b"<!doctype" in anfang.lower() else "anderes Format"
+                    raise PortalFehler(f"ADDISON hat keine lesbare PDF geliefert ({art}).")
                 return ziel
         raise PortalFehler("Es kam kein Download an. Falls sich die PDF in einem Tab öffnet: In Edge unter edge://settings/content/pdfDocuments "
                            "„PDF-Dateien immer herunterladen“ einschalten.")

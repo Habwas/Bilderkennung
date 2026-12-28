@@ -31,7 +31,10 @@ async function ausfuehren(tabId, a) {
     return alle.map(d => ({id: d.id, stand: d.state, datei: d.filename, fehler: d.error || ''}));
   }
   if (a.was === 'download_weg') {  // nur die Datei, die dieser Lauf selbst geladen hat
-    try { await chrome.downloads.removeFile(a.id); } catch { return false; }
+    const [d] = await chrome.downloads.search({id: a.id});
+    if (!d || d.filename !== a.datei) return true;  // schon weg oder ein fremder Download: nicht anfassen
+    try { await chrome.downloads.removeFile(a.id); }
+    catch (e) { if (!/deleted|exist/i.test(e.message)) return false; }  // noch in Adobe offen: später noch einmal
     await chrome.downloads.erase({id: a.id});
     return true;
   }

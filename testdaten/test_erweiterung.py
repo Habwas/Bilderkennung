@@ -2,6 +2,7 @@
 
 import json
 import threading
+from pathlib import Path
 import urllib.request
 
 import pytest
@@ -41,6 +42,10 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
             e.lernen(sekunden=15)
             ergebnis["namen"] = e.namen()
             ergebnis["datei"] = e.herunterladen("IMG_1.pdf", tmp_path, 1).read_bytes()[:4]
+            quelle = Path(e.geladen[0][1])
+            ergebnis["bleibt"] = quelle.exists()  # Adobe soll die Datei noch öffnen können
+            e.aufraeumen(0)
+            ergebnis["weg"] = not quelle.exists() and not e.geladen
             neu = e.umbenennen("IMG_1.pdf", "Spendenbescheinigung DRK 23.04.05")
             e.verschieben(neu, kategorien.NACH_SCHLUESSEL["spenden"], "")
             try:
@@ -84,6 +89,7 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
     assert ergebnis["namen"] == ["IMG_1.pdf", "Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"] and ergebnis["datei"] == b"%PDF"
     assert "->Sonderausgaben/Spenden und Mitgliedsbeiträge" in log and "nicht eindeutig" in ergebnis["unbekannt"]
     assert {x for x in log if not x.startswith("->")} == {"Herunterladen", "Verschieben"}
+    assert ergebnis["bleibt"] and ergebnis["weg"]
     text = bericht.DATEI.read_text("utf-8", "replace")
     assert "Bereich nicht gefunden" in text and "role=dialog" in text.replace('"', "") and "Scan (3)" not in text
     assert ergebnis["rest"] == ["Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"]
