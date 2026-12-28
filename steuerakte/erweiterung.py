@@ -416,6 +416,10 @@ class Erweiterung:
         name = next((n for n in namen if namen.count(n) == 1), None)
         if not name:
             return {}
+        # Zeigt schon die Seite selbst die Namen an, hilft das, falls die Liste nicht lesbar ist
+        seite: dict[str, list[str]] = {}
+        for r in self.ruf("texte"):
+            seite.update({je: w for je, w in auswahl_finden(r["wert"]).items() if w})
         self.ruf("merke")
         self._menue(name, "Verschieben")
         bericht.schritt("Auswahl aus der Liste „Verschieben“ lesen")
@@ -423,7 +427,7 @@ class Erweiterung:
             spenden = kategorien.NACH_SCHLUESSEL["spenden"]
             if not self._ziel(spenden, ""):
                 bericht.schreiben(self._warum(spenden, ""), seiten=self.pages)
-                return {}
+                return seite
             time.sleep(0.7)  # falls noch Zeilen nachgeladen werden
 
             def lesen() -> dict[str, list[str]]:
@@ -444,6 +448,7 @@ class Erweiterung:
                     fest = {_eng(x.split("|")[0]) for q in kategorien.ALLE for x in (q.bereich, q.punkt) if x}
                     if neue and not any(_eng(n).startswith(tuple(fest)) for n in neue):
                         fund[je] = [n for n in neue if len(_eng(n)) > 1 and not re.search(r"(?i)hinzufügen", n)]
+            fund = {**seite, **{je: w for je, w in fund.items() if w}}
         finally:
             self._abbrechen()
         bericht.schritt("Gefunden: " + ", ".join(f"{len(w)} {je}" for je, w in fund.items()))

@@ -77,3 +77,46 @@ def test_ablegen(tmp_path):
 def test_mandant(tmp_path):
     speichern(M, tmp_path)
     assert alle(tmp_path) == [M]
+
+
+def test_fenster_aendern(monkeypatch, tmp_path):
+    """Das dritte Feld fragt passend zum Bereich und verschwindet, wenn nichts nötig ist."""
+    import importlib.machinery
+    import importlib.util
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    pfad = str(Path(__file__).resolve().parent.parent / "Steuerakte.pyw")
+    lader = importlib.machinery.SourceFileLoader("steuerakte_fenster", pfad)
+    modul = importlib.util.module_from_spec(importlib.util.spec_from_loader("steuerakte_fenster", lader))
+    lader.exec_module(modul)
+    f = modul.Fenster()
+    try:
+        meldungen = []
+        monkeypatch.setattr(modul.messagebox, "showinfo", lambda titel, text, **k: meldungen.append(text))
+        f.m = modul.mandant.Mandant(kinder=["Lena", "Paul"])
+        v = modul.erkennen.Vorschlag(Path("a.pdf"), kategorie="spenden")
+        f.post.put(("vorschlag", (v, "a.pdf")))
+        f.abholen()
+        zeile = f.liste.get_children()[0]
+        f.liste.selection_set(zeile)
+        f.aendern()
+        d = f.felder
+
+        def waehle(schluessel):
+            d["bereich"].set(modul.lesbar(modul.kategorien.NACH_SCHLUESSEL[schluessel]))
+            d["wechsel"]()
+
+        assert not d["wer"].grid_info()
+        waehle("kind_betreuung")
+        assert d["frage"].cget("text") == "Für welches Kind?" and list(d["wer"].cget("values")) == ["Lena", "Paul"] and d["wer"].get() == ""
+        d["fertig"]()
+        assert "Für welches Kind?" in meldungen[-1]
+        waehle("arbeit_einnahmen")
+        assert len(d["wer"].cget("values")) == 2 and d["wer"].get() == ""
+        waehle("kapital_ertraege")
+        assert "Beispiel" in d["hinweis"].cget("text")
+        d["wer"].set("ING 1")
+        d["fertig"]()
+        assert (v.kategorie, v.wer, f.m.konten) == ("kapital_ertraege", "ING 1", ["ING 1"])
+    finally:
+        f.destroy()

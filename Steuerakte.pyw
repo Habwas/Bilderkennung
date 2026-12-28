@@ -26,6 +26,21 @@ def lesbar(k: kategorien.Kategorie) -> str:
 OHNE = "(ohne Mandant)"
 PFLICHTIG, EHEGATTE = "Steuerpflichtige Person", "Ehegatte / Lebenspartner"
 NAMEN = {lesbar(k): k.schluessel for k in kategorien.ALLE}
+FELD = {"kind": "kinder", "konto": "konten", "objekt": "objekte"}
+# Je Art: Frage, Hinweis mit Auswahl, Hinweis ohne Auswahl
+FRAGEN = {
+    "person": ("Wessen Beleg?", "Schau im Beleg, auf wen er ausgestellt ist. Wer in ADDISON als steuerpflichtige Person geführt wird, "
+               "ist die „Steuerpflichtige Person“, der andere Partner „Ehegatte / Lebenspartner“.", ""),
+    "kind": ("Für welches Kind?", "Bitte das Kind auswählen, für das der Beleg ist.",
+             "Aus ADDISON konnten keine Kinder gelesen werden. Bitte den Namen des Kindes eintippen, genau so, wie er in ADDISON unter „Kinder“ "
+             "steht. Beispiel: Lena"),
+    "konto": ("Welches Konto oder Depot?", "Bitte das Konto oder Depot auswählen, zu dem der Beleg gehört.",
+              "Aus ADDISON konnten keine Konten gelesen werden. Bitte den Namen eintippen, genau so, wie er in ADDISON unter „Kapitalvermögen“ "
+              "steht. Beispiel: ING Depot"),
+    "objekt": ("Welche Immobilie?", "Bitte die vermietete Immobilie auswählen, zu der der Beleg gehört.",
+               "Aus ADDISON konnten keine Immobilien gelesen werden. Bitte den Namen eintippen, genau so, wie er in ADDISON unter „Vermietung und "
+               "Verpachtung“ steht. Beispiel: Musterstr. 5"),
+}
 
 
 class Fenster(ttk.Window):
@@ -543,23 +558,38 @@ class Fenster(ttk.Window):
         name.insert(0, e["name"])
         bereich = ttk.Combobox(r, state="readonly", values=list(NAMEN), width=68, height=20)
         wer = ttk.Combobox(r, state="readonly", width=68)
-        for i, (titel, feld) in enumerate((("Neuer Name", name), ("Bereich", bereich), ("Gehört zu", wer))):
+        for i, (titel, feld) in enumerate((("Neuer Name", name), ("Bereich", bereich))):
             ttk.Label(r, text=titel).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=4)
             feld.grid(row=i, column=1, pady=4)
+        r.columnconfigure(0, minsize=190)  # damit das Fenster beim Wechsel nicht springt
+        frage, hinweis = ttk.Label(r), ttk.Label(r, wraplength=480, justify="left", bootstyle="secondary")
 
         def auswahl(k: kategorien.Kategorie | None) -> dict[str, str]:
             if not k or not k.je:
                 return {}
             if k.je == "person":
                 return {m.name or PFLICHTIG: "", m.ehegatte or EHEGATTE: "ehegatte"}
-            return {n: n for n in {"kind": m.kinder, "konto": m.konten, "objekt": m.objekte}[k.je]}
+            return {n: n for n in getattr(m, FELD[k.je])}
 
         def gewechselt(_=None) -> None:
-            moeglich = auswahl(kategorien.NACH_SCHLUESSEL.get(NAMEN.get(bereich.get(), "")))
             k = kategorien.NACH_SCHLUESSEL.get(NAMEN.get(bereich.get(), ""))
-            frei = bool(k and k.je and k.je != "person")  # Kind, Konto oder Objekt darf man auch eintippen
-            wer.configure(values=list(moeglich), state="normal" if frei else "readonly" if moeglich else "disabled")
-            wer.set(next((t for t, w in moeglich.items() if w == v.wer), v.wer if frei and v.wer != "ehegatte" else ""))
+            if not k or not k.je:  # hier gibt es nichts zu fragen
+                wer.set("")
+                for feld in (frage, wer, hinweis):
+                    feld.grid_remove()
+                return
+            moeglich, frei = auswahl(k), k.je != "person"
+            titel, mit, ohne = FRAGEN[k.je]
+            frage.configure(text=titel)
+            hinweis.configure(text=(f"{mit} Fehlt der Name, kannst du ihn auch eintippen." if frei else mit) if moeglich else ohne)
+            frage.grid(row=2, column=0, sticky="w", padx=(0, 10), pady=4)
+            wer.grid(row=2, column=1, pady=4)
+            hinweis.grid(row=3, column=1, sticky="w")
+            wer.configure(values=list(moeglich), state="normal" if frei else "readonly")
+            # Nichts vorbelegen, was nur geraten wäre
+            offen = not frei and any("Ehegatte?" in h for h in v.hinweise) and not e["geprueft"] or frei and v.wer == "ehegatte"
+            gleiche_art = (alt := kategorien.NACH_SCHLUESSEL.get(v.kategorie)) is not None and alt.je == k.je
+            wer.set("" if offen or not gleiche_art else next((t for t, w in moeglich.items() if w == v.wer), v.wer if frei else ""))
             if frei and not wer.get() and len(moeglich) == 1:
                 wer.set(next(iter(moeglich)))
 
@@ -571,15 +601,20 @@ class Fenster(ttk.Window):
         def uebernehmen() -> None:
             k = kategorien.NACH_SCHLUESSEL.get(NAMEN.get(bereich.get(), ""))
             moeglich, gehoert = auswahl(k), wer.get().strip()
-            if not k or not ablage.sauber(name.get()) or (k.je and not gehoert):
-                messagebox.showinfo("Ändern", "Bitte Name, Bereich und „Gehört zu“ ausfüllen. Kind, Konto oder Objekt "
-                                    "genau so schreiben, wie es in ADDISON steht.", parent=f)
+            if not ablage.sauber(name.get()) or not k:
+                messagebox.showinfo("Ändern", "Bitte Name und Bereich ausfüllen.", parent=f)
                 return
+            if k.je and not gehoert:
+                messagebox.showinfo("Ändern", f"Es fehlt noch: {FRAGEN[k.je][0]}\n\n{hinweis.cget('text')}", parent=f)
+                return
+            if k.je in FELD and gehoert not in moeglich:  # beim nächsten Beleg steht der Name zur Auswahl
+                self.m = replace(self.m, **{FELD[k.je]: [*getattr(self.m, FELD[k.je]), gehoert]})
             v.kategorie, v.wer = k.schluessel, moeglich.get(gehoert, gehoert if k.je and k.je != "person" else "")
             e.update(name=ablage.sauber(name.get()), geprueft=True)
             self.zeigen(zeile)
             f.destroy()
 
+        self.felder = {"bereich": bereich, "wer": wer, "frage": frage, "hinweis": hinweis, "wechsel": gewechselt, "fertig": uebernehmen}  # für den Test
         ttk.Button(r, text="Übernehmen", command=uebernehmen).grid(row=5, column=1, sticky="e", pady=(10, 0))
         f.grab_set()
 
