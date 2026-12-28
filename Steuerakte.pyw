@@ -1,15 +1,19 @@
-"""Fenster: Unterlagen eines Mandanten lesen lassen, Vorschläge prüfen, umbenannte Kopien ablegen."""
+"""Fenster: Unterlagen eines Mandanten lesen lassen, Vorschläge prüfen, in ADDISON Direkt einsortieren.
+
+„Start“ holt die Belege aus ADDISON Direkt. Ohne Portal geht es auch mit Dateien aus einem Ordner und umbenannten Kopien.
+"""
 
 import os
 import queue
+import tempfile
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, simpledialog
 
 import ttkbootstrap as ttk
 
-from steuerakte import ablage, erkennen, kategorien, mandant
+from steuerakte import ablage, bericht, erkennen, kategorien, mandant
 
 SPALTEN = {"original": ("Original", 200), "name": ("Neuer Name", 300), "bereich": ("Bereich", 330), "hinweise": ("Bitte prüfen", 300)}
 
@@ -34,7 +38,10 @@ class Fenster(ttk.Window):
         ttk.Label(oben, text="Mandant:").pack(side="left")
         self.wahl = ttk.Combobox(oben, state="readonly", width=30)
         self.wahl.pack(side="left", padx=6)
+        self.gemeldet = False
+        self.portal_belege: queue.Queue | None = None  # Aufträge an den Browser, solange er offen ist
         self.knoepfe = [
+            ttk.Button(oben, text="▶ Start", command=self.start, bootstyle="success"),
             ttk.Button(oben, text="Neu …", command=lambda: self.mandant_fenster(mandant.Mandant())),
             ttk.Button(oben, text="Bearbeiten …", command=self.mandant_bearbeiten),
             ttk.Button(oben, text="Ordner lesen …", command=self.ordner_waehlen),
@@ -42,10 +49,10 @@ class Fenster(ttk.Window):
         ]
         for k in self.knoepfe:
             k.pack(side="left", padx=3)
-        self.abbruch = ttk.Button(oben, text="Anhalten", command=self.stopp.set, state="disabled")
+        self.abbruch = ttk.Button(oben, text="Anhalten", command=self.anhalten, state="disabled")
         self.abbruch.pack(side="left", padx=3)
 
-        self.status = tk.StringVar(value="Mandant wählen oder anlegen, dann die Dateien aus ADDISON Direkt lesen lassen.")
+        self.status = tk.StringVar(value="Mandant wählen oder anlegen, dann auf Start klicken.")
         ttk.Label(self, textvariable=self.status, padding=(10, 0)).pack(fill="x")
         self.balken = ttk.Progressbar(self)
         self.balken.pack(fill="x", padx=10, pady=6)
@@ -53,10 +60,15 @@ class Fenster(ttk.Window):
         unten = ttk.Frame(self, padding=10)
         unten.pack(side="bottom", fill="x")
         ttk.Button(unten, text="Datei ansehen", command=self.ansehen).pack(side="left")
+        ttk.Button(unten, text="Fehlerbericht", command=self.bericht_zeigen).pack(side="left", padx=(6, 0))
         ttk.Button(unten, text="Ändern …", command=self.aendern).pack(side="left", padx=6)
         ttk.Button(unten, text="Markierte sind geprüft", command=self.bestaetigen).pack(side="left")
         self.ablegen_knopf = ttk.Button(unten, text="Kopien ablegen …", command=self.ablegen)
         self.ablegen_knopf.pack(side="right")
+        self.probe = tk.BooleanVar(value=True)
+        self.einsortieren_knopf = ttk.Button(unten, text="In ADDISON einsortieren", command=self.einsortieren, state="disabled", bootstyle="success")
+        self.einsortieren_knopf.pack(side="right", padx=6)
+        ttk.Checkbutton(unten, text="Zur Probe nur 1 Beleg", variable=self.probe).pack(side="right", padx=6)
 
         mitte = ttk.Frame(self, padding=(10, 0))
         mitte.pack(fill="both", expand=True)
@@ -151,12 +163,172 @@ class Fenster(ttk.Window):
         self.balken.configure(maximum=len(dateien), value=0)
         threading.Thread(target=self.arbeiten, args=(dateien, m), daemon=True).start()
 
+    # --- ADDISON Direkt ---
+
+    def start(self) -> None:
+        m = self.mandanten.get(self.wahl.get())
+        if not m:
+            messagebox.showinfo("Mandant", "Bitte zuerst einen Mandanten wählen oder über „Neu“ anlegen.")
+            return
+        if self.eintraege and not messagebox.askyesno("Start", "Die jetzige Liste wird geleert. Weiter?"):
+            return
+        try:
+            from steuerakte import portal
+        except ImportError:
+            messagebox.showerror("Start", "Es fehlt noch ein Paket. Bitte Steuerakte-Einrichten.bat starten.")
+            return
+        adresse = portal.einstellungen().get("adresse", "")
+        if not adresse:
+            adresse = simpledialog.askstring("ADDISON Direkt", "Adresse eures Portals (https://…):", parent=self) or ""
+            if not adresse.strip():
+                return
+            try:
+                adresse = portal.adresse_pruefen(adresse)
+            except portal.PortalFehler as e:
+                messagebox.showerror("ADDISON Direkt", str(e))
+                return
+            portal.merken(adresse=adresse)
+        if self.portal_belege:
+            self.portal_belege.put(("ende",))
+        self.liste.delete(*self.liste.get_children())
+        self.eintraege.clear()
+        self.gelesen_fuer = m.name
+        self.stopp.clear()
+        self.schalten(True)
+        self.portal_belege = queue.Queue()
+        threading.Thread(target=self.portal_arbeiten, args=(portal, adresse, m, self.portal_belege), daemon=True).start()
+
+    def anhalten(self) -> None:
+        self.stopp.set()
+        if self.portal_belege:
+            self.portal_belege.put(("anhalten",))
+
+    def portal_arbeiten(self, portal, adresse: str, m: mandant.Mandant, auftraege: queue.Queue) -> None:
+        """Der Browser gehört diesem einen Thread. Er bleibt offen, bis neu gestartet oder das Fenster geschlossen wird."""
+        p, grund = None, ""
+        with tempfile.TemporaryDirectory(prefix="steuerakte_", ignore_cleanup_errors=True) as ordner:
+            try:
+                p = portal.Portal(adresse)
+                self.post.put(("frage", (auftraege, "Im neuen Browserfenster:\n\n1. Anmelden\n"
+                                         f"2. Den Mandanten „{m.name}“ öffnen\n3. Den Ordner mit den nicht zugeordneten Belegen öffnen "
+                                         "(„Sonstiges“)\n\nSiehst du dort die Belege? Dann hier auf OK klicken.")))
+                while (was := self.naechster(p, auftraege))[0] == "weiter":
+                    if not p.namen():
+                        self.post.put(("status", "Nur beim ersten Mal: Bitte im Browser bei einem Beleg einmal auf die drei Punkte (⋮) klicken."))
+                        p.lernen(self.stopp.is_set)
+                    self.portal_lesen(p, m, Path(ordner))
+                    self.post.put(("portal_bereit", None))
+                    was = self.naechster(p, auftraege)
+                    while was[0] in ("einsortieren", "anhalten"):
+                        if was[0] == "einsortieren":
+                            self.portal_einsortieren(portal, p, was[1])
+                        was = self.naechster(p, auftraege)
+                    break
+            except (portal.PortalFehler, erkennen.KiFehler) as e:
+                bericht.schreiben("Abgebrochen", e, p.kontext.pages if p else (), klartext=True)
+                grund = f"Abgebrochen: {e} Näheres im Fehlerbericht."
+            except Exception as e:
+                bericht.schreiben("Abgebrochen", e, p.kontext.pages if p else ())
+                grund = f"Abgebrochen ({type(e).__name__}): {str(e)[:200]}"
+            finally:
+                if p:
+                    p.schliessen()
+        if self.portal_belege is auftraege:
+            self.post.put(("portal_ende", grund))
+
+    @staticmethod
+    def naechster(p, auftraege: queue.Queue) -> tuple:
+        """Wartet auf den nächsten Auftrag, der Browser bleibt dabei bedienbar."""
+        bericht.schritt("wartet")
+        while auftraege.empty():
+            p.pause(0.3)
+        bericht.schritt("weiter")
+        return auftraege.get()
+
+    def portal_lesen(self, p, m: mandant.Mandant, ordner: Path) -> None:
+        namen = p.namen()
+        bericht.schritt(f"{len(namen)} Belege in der Liste")
+        self.post.put(("anzahl", len(namen)))
+        ki, gelesen = erkennen.Ki(), []
+        for i, name in enumerate(namen, 1):
+            if self.stopp.is_set():
+                break
+            self.post.put(("status", f"{i} von {len(namen)}: {name} wird gelesen …"))
+            if namen.count(name) > 1:
+                v = erkennen.Vorschlag(Path(name), hinweise=["Mehrere Belege heißen gleich, bitte in ADDISON von Hand"])
+            else:
+                try:
+                    datei = p.herunterladen(name, ordner, i)
+                except Exception as e:
+                    bericht.schreiben("Herunterladen ging nicht", e, p.kontext.pages, klartext=type(e).__name__ == "PortalFehler")
+                    v = erkennen.Vorschlag(Path(name), hinweise=[f"Nicht heruntergeladen: {str(e)[:120]}"])
+                else:
+                    bericht.schritt("KI liest")
+                    v = erkennen.erkennen(datei, m, ki)
+                    gelesen.append(datei)
+                    if vorher := ablage.doppelte(gelesen).get(datei):
+                        v.hinweise.append(f"Gleicher Inhalt wie {namen[int(vorher.stem) - 1]}")
+            self.post.put(("vorschlag", (v, name)))
+
+    def portal_einsortieren(self, portal, p, belege: list[tuple]) -> None:
+        zeilen, vergeben, fehler, folge = [], {n.lower() for n in p.namen()}, 0, 0
+        for i, (zeile, name, neu, schluessel, wer) in enumerate(belege, 1):
+            if self.stopp.is_set():
+                break
+            self.post.put(("status", f"{i} von {len(belege)}: {neu} wird einsortiert …"))
+            k = kategorien.NACH_SCHLUESSEL[schluessel]
+            jetzt, einmalig, nr = name, neu, 2
+            while any(v.rsplit(".", 1)[0] == einmalig.lower() or v == einmalig.lower() for v in vergeben - {name.lower()}):
+                einmalig, nr = f"{neu} ({nr})", nr + 1
+            try:
+                jetzt = p.umbenennen(name, einmalig)
+                vergeben.add(jetzt.lower())
+                p.verschieben(jetzt, k, wer)
+                folge, ort = 0, " / ".join(kategorien.pfad(k, wer))
+                self.post.put(("erledigt", zeile))
+            except Exception as e:
+                bericht.schreiben("Einsortieren ging nicht", e, p.kontext.pages, klartext=isinstance(e, portal.PortalFehler))
+                fehler, folge = fehler + 1, folge + 1
+                ort = f"FEHLER: {str(e)[:200] if isinstance(e, portal.PortalFehler) else type(e).__name__}"
+                self.post.put(("misslungen", (zeile, jetzt, ort)))
+            zeilen.append((name, f"{ort} / {jetzt}", ""))
+            if folge >= 2:
+                break
+        ziel = mandant.ordner().parent / "Protokolle"
+        ziel.mkdir(parents=True, exist_ok=True)
+        ablage.protokoll(ziel, zeilen)
+        text = f"{len(zeilen) - fehler} von {len(belege)} Belegen einsortiert, {fehler} Fehler."
+        if folge >= 2:
+            text += " Nach zwei Fehlern hintereinander angehalten."
+        self.post.put(("portal_bereit", text))
+
+    def einsortieren(self) -> None:
+        bereit = [(z, e["portal"], e["name"], e["v"].kategorie, e["v"].wer) for z, e in self.eintraege.items()
+                  if e.get("portal") and e["geprueft"] and not e.get("erledigt")]
+        if not bereit or not self.portal_belege:
+            messagebox.showinfo("Einsortieren", "Es ist kein geprüfter Beleg da. Gelbe Zeilen bitte erst prüfen.")
+            return
+        offen = sum(1 for e in self.eintraege.values() if e.get("portal") and not e["geprueft"])
+        if self.probe.get():
+            bereit = bereit[:1]
+        if not messagebox.askyesno("Einsortieren", f"{len(bereit)} Beleg(e) von „{self.gelesen_fuer}“ in ADDISON Direkt umbenennen und verschieben?\n\n"
+                                   f"{offen} ungeprüfte bleiben, wo sie sind. Im Browser muss noch derselbe Ordner offen sein. Bitte dort nicht klicken, solange es läuft."):
+            return
+        self.stopp.clear()
+        self.balken.configure(value=0, maximum=len(bereit))
+        self.schalten(True)
+        self.portal_belege.put(("einsortieren", bereit))
+
     def schalten(self, laeuft: bool) -> None:
         self.laeuft = laeuft
         for k in (*self.knoepfe, self.ablegen_knopf):
             k.configure(state="disabled" if laeuft else "normal")
         self.wahl.configure(state="disabled" if laeuft else "readonly")
         self.abbruch.configure(state="normal" if laeuft else "disabled")
+        if laeuft:
+            self.einsortieren_knopf.configure(state="disabled")
+        elif self.portal_belege:
+            self.einsortieren_knopf.configure(state="normal")
 
     def arbeiten(self, dateien: list[Path], m: mandant.Mandant) -> None:
         """Läuft im Hintergrund und spricht nur über self.post mit dem Fenster."""
@@ -183,15 +355,58 @@ class Fenster(ttk.Window):
             art, inhalt = self.post.get()
             if art == "status":
                 self.status.set(inhalt)
+            elif art == "anzahl":
+                self.balken.configure(value=0, maximum=max(1, inhalt))
+            elif art == "frage":
+                self.status.set("Bitte im Browser anmelden und den Ordner öffnen.")
+                auftraege, text = inhalt
+                auftraege.put(("weiter",) if messagebox.askokcancel("ADDISON Direkt", text) else ("ende",))
+            elif art == "portal_bereit":
+                self.schalten(False)
+                self.einsortieren_knopf.configure(state="normal")
+                self.status.set(inhalt or "Gelesen. Gelbe Zeilen prüfen, dann „In ADDISON einsortieren“.")
+            elif art == "portal_ende":
+                self.portal_belege = None
+                self.schalten(False)
+                self.einsortieren_knopf.configure(state="disabled")
+                self.status.set(inhalt or "Der Browser ist geschlossen.")
+            elif art == "erledigt":
+                self.eintraege[inhalt]["erledigt"] = True
+                self.zeigen(inhalt)
+                self.balken.step(0.999)
+            elif art == "misslungen":
+                zeile, name, grund = inhalt
+                self.eintraege[zeile].update(portal=name, geprueft=False)
+                self.eintraege[zeile]["v"].hinweise.append(grund)
+                self.zeigen(zeile)
             elif art == "vorschlag":
+                inhalt, name = inhalt if isinstance(inhalt, tuple) else (inhalt, None)
                 zeile = self.liste.insert("", "end")
-                self.eintraege[zeile] = {"v": inhalt, "name": ablage.dateiname(inhalt), "geprueft": inhalt.sicher}
+                self.eintraege[zeile] = {"v": inhalt, "name": ablage.dateiname(inhalt), "geprueft": inhalt.sicher, "portal": name}
                 self.zeigen(zeile)
                 self.balken.step(0.999)
             else:
                 self.status.set(inhalt)
                 self.schalten(False)
+        if self.laeuft and self.portal_belege and bericht.haengt():
+            if not self.gemeldet:
+                self.gemeldet = True
+                bericht.schreiben("Das Programm hängt seit einigen Minuten")
+                self.status.set("Es geht seit einigen Minuten nicht weiter. Der letzte Schritt steht im Fehlerbericht.")
+        else:
+            self.gemeldet = False
         self.after(200, self.abholen)
+
+    def bericht_zeigen(self) -> None:
+        if bericht.DATEI.exists():
+            os.startfile(bericht.DATEI)
+        else:
+            messagebox.showinfo("Fehlerbericht", "Bisher ist kein Fehler aufgetreten.")
+
+    def report_callback_exception(self, art, fehler, spur) -> None:
+        """Fehler im Fenster selbst gingen sonst lautlos verloren."""
+        bericht.schreiben("Fehler im Fenster", fehler)
+        self.status.set("Im Programm ist ein Fehler aufgetreten. Näheres im Fehlerbericht.")
 
     # --- Prüfen ---
 
@@ -199,7 +414,8 @@ class Fenster(ttk.Window):
         e = self.eintraege[zeile]
         v = e["v"]
         self.liste.item(zeile, tags=() if e["geprueft"] else ("pruefen",), values=(
-            v.datei.name, e["name"], " / ".join(ablage.zielordner(v)), "" if e["geprueft"] else "; ".join(v.hinweise)))
+            e.get("portal") or v.datei.name, e["name"], " / ".join(ablage.zielordner(v)),
+            "✓ einsortiert" if e.get("erledigt") else "" if e["geprueft"] else "; ".join(v.hinweise)))
 
     def ansehen(self) -> None:
         for zeile in self.liste.selection()[:1]:
@@ -304,9 +520,25 @@ class Fenster(ttk.Window):
         os.startfile(ziel)
 
     def schliessen(self) -> None:
-        if not self.laeuft or messagebox.askyesno("Beenden", "Es wird noch gelesen. Trotzdem beenden?"):
+        if not self.laeuft or messagebox.askyesno("Beenden", "Das Programm arbeitet noch. Trotzdem beenden?"):
+            self.stopp.set()
+            if self.portal_belege:
+                self.portal_belege.put(("ende",))  # schließt den Browser und löscht die Zwischendateien
+                self.withdraw()
+                self.nach_ende = self.after(100, self.warten_auf_browser, 50)
+            else:
+                self.destroy()
+
+    def warten_auf_browser(self, rest: int) -> None:
+        if self.portal_belege and rest:
+            self.after(200, self.warten_auf_browser, rest - 1)
+        else:
             self.destroy()
 
 
 if __name__ == "__main__":
-    Fenster().mainloop()
+    try:
+        Fenster().mainloop()
+    except Exception as e:
+        bericht.schreiben("Das Programm ist abgestürzt", e)
+        raise
