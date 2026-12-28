@@ -101,3 +101,15 @@ def test_jeder_bereich(baum):
                 assert fund is None  # auf dem Screenshot gleich abgekürzt: lieber von Hand
             else:
                 assert fund and fund["nr"] == wege[kategorien.pfad(k, w)], (k.schluessel, w, fund)
+
+
+@pytest.mark.parametrize("trenner", [": ", " / ", " - ", None])
+def test_auswahl(trenner):
+    zeilen, v = [], []
+    for z in ZIELE:
+        zeilen += [trenner.join(z)] if trenner else [t for i, t in enumerate(z) if z[: i + 1] != v[: i + 1] or i == len(z) - 1]
+        v = z
+    texte = [{"nr": i, "text": t} for i, t in enumerate(["Beleg verschieben", *zeilen, "Hinzufügen"], 1)]
+    assert portal.auswahl_finden(texte) == {"kind": ["Lena", "Paul"], "konto": ["ING 1", "DKB"], "objekt": ["Weg 7"]}
+    ohne = [t for t in texte if not any(n in t["text"] for n in ("Lena", "Paul", "ING 1", "DKB", "Weg 7"))]
+    assert portal.auswahl_finden(ohne) == {"kind": [], "konto": [], "objekt": []}

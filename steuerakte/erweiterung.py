@@ -6,6 +6,7 @@ andere Programme und Webseiten fern. Hier wird entschieden und gewartet, die Erw
 
 from __future__ import annotations
 
+import base64
 import http.server
 import itertools
 import json
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from . import bericht, kategorien
 from .erkennen import ENDUNGEN
-from .portal import _ENDUNG, PortalFehler, einstellungen, merken, ziel_finden
+from .portal import _ENDUNG, PortalFehler, auswahl_finden, einstellungen, merken, ziel_finden
 
 ORDNER = Path(__file__).resolve().parent.parent / "edge_erweiterung"
 WARTEN = 10.0
@@ -60,7 +61,7 @@ class Erweiterung:
             def do_POST(self):
                 laenge = int(self.headers.get("content-length") or 0)
                 erlaubt = secrets.compare_digest(self.headers.get("X-Schluessel", "").encode(), ich.schluessel.encode())
-                if not erlaubt or self.headers.get("host", "").split(":")[0] != "127.0.0.1" or laenge > 20_000_000:
+                if not erlaubt or self.headers.get("host", "").split(":")[0] != "127.0.0.1" or laenge > 200_000_000:
                     self.send_error(403)
                     return
                 daten = json.loads(self.rfile.read(laenge) or b"{}")
@@ -265,6 +266,13 @@ class Erweiterung:
     # --- Herunterladen ---
 
     def herunterladen(self, name: str, ordner: Path, nummer: int) -> Path:
+        self._auftrag(was="fangen", an=True)
+        try:
+            return self._laden(name, ordner, nummer)
+        finally:
+            self._auftrag(was="fangen", an=False)
+
+    def _laden(self, name: str, ordner: Path, nummer: int) -> Path:
         seit = (datetime.now(timezone.utc) - timedelta(milliseconds=50)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         self._menue(name, "Herunterladen")
         bericht.schritt("Warte auf den Download")
@@ -276,13 +284,17 @@ class Erweiterung:
                 raise PortalFehler("Es liefen mehrere Downloads gleichzeitig.")
             if neu and neu[0]["stand"] == "interrupted":
                 raise PortalFehler("Edge hat den Download abgebrochen.")
-            if neu and neu[0]["stand"] == "complete":
-                quelle = Path(neu[0]["datei"])
-                endung = quelle.suffix.lower()
+            if neu and neu[0]["stand"] in ("gefangen", "complete"):
+                d = neu[0]
+                endung = Path(d["name"] or d["datei"]).suffix.lower()
                 ziel = ordner / f"{nummer:03d}{endung if endung in ENDUNGEN or re.fullmatch(r'\.\w{1,5}', endung) else '.pdf'}"
-                shutil.copyfile(quelle, ziel)
-                self.geladen.append([neu[0]["id"], neu[0]["datei"], time.time()])
-                self.aufraeumen()  # frühere Belege sollen nicht im Download-Ordner liegen bleiben
+                if d["stand"] == "gefangen":
+                    ziel.write_bytes(base64.b64decode(self._auftrag(was="inhalt", id=d["id"]) or ""))
+                else:
+                    bericht.schritt(f"Download nicht abgefangen: {bericht.anonym(d['grund']) or 'zu schnell'}")
+                    shutil.copyfile(d["datei"], ziel)
+                    self.geladen.append([d["id"], d["datei"], time.time()])
+                self.aufraeumen()  # nichts soll im Download-Ordner liegen bleiben
                 anfang = ziel.read_bytes()[:1024]
                 if ziel.suffix == ".pdf" and b"%PDF" not in anfang:
                     art = "leere Datei" if not anfang else "Webseite" if b"<html" in anfang.lower() or b"<!doctype" in anfang.lower() else "anderes Format"
@@ -334,6 +346,29 @@ class Erweiterung:
             raise PortalFehler("Die Liste der Belege ist nicht wieder aufgegangen.")
 
     # --- Verschieben ---
+
+    def auswahl(self, namen: list[str]) -> dict[str, list[str]]:
+        """Öffnet bei einem Beleg die Liste „Verschieben“, liest Kinder, Konten und Objekte und bricht wieder ab."""
+        name = next((n for n in namen if namen.count(n) == 1), None)
+        if not name:
+            return {}
+        self._menue(name, "Verschieben")
+        bericht.schritt("Auswahl aus der Liste „Verschieben“ lesen")
+        try:
+            def lesen():
+                return next((r["wert"] for r in self.ruf("texte") if ziel_finden(r["wert"], kategorien.NACH_SCHLUESSEL["spenden"], "")), None)
+
+            if not self._bis(lesen, 8):
+                bericht.schreiben("Liste „Verschieben“ nicht erkannt", seiten=self.pages)
+                return {}
+            time.sleep(0.7)  # falls noch Zeilen nachgeladen werden
+            fund = auswahl_finden(lesen() or [])
+        finally:
+            self._abbrechen()
+        bericht.schritt("Gefunden: " + ", ".join(f"{len(w)} {je}" for je, w in fund.items()))
+        if not any(fund.values()):
+            bericht.schreiben("Keine Kinder, Konten oder Objekte in der Liste „Verschieben“ gefunden", seiten=self.pages)
+        return fund
 
     def verschieben(self, name: str, k: kategorien.Kategorie, wer: str) -> None:
         self._menue(name, "Verschieben")

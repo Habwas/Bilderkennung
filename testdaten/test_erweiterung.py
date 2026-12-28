@@ -20,6 +20,8 @@ SCHWER = '''() => {
   wirt.attachShadow({mode: 'open'}).append(m);
   const mw = document.createElement('app-menue'), menu_ = document.getElementById('menu'); menu_.replaceWith(mw);
   mw.attachShadow({mode: 'open'}).innerHTML = '<style>.menu{display:none}.auf{display:block}</style>'; mw.shadowRoot.append(menu_); menu_.removeAttribute('role');
+  const klick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () { fetch(this.href).then(r => r.blob()).then(b => { this.href = URL.createObjectURL(b); klick.call(this); URL.revokeObjectURL(this.href); }); };
   const f = document.createElement('iframe'); f.src = 'https://fremd.invalid/'; f.width = 400; f.height = 300; document.body.append(f);
   const alt = document.getElementById.bind(document); document.getElementById = i => i === 'liste' ? m : i === 'menu' ? menu_ : alt(i);
   new MutationObserver(() => menu_.querySelectorAll('[role]').forEach(b => { b.removeAttribute('role'); b.innerHTML = '<i>icon_x</i> ' + b.textContent; })).observe(menu_, {childList: true});
@@ -41,11 +43,9 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
             e.verbinden(lambda text: ergebnis.update(nochmal=True))
             e.lernen(sekunden=15)
             ergebnis["namen"] = e.namen()
+            ergebnis["auswahl"] = e.auswahl(ergebnis["namen"])
             ergebnis["datei"] = e.herunterladen("IMG_1.pdf", tmp_path, 1).read_bytes()[:4]
-            quelle = Path(e.geladen[0][1])
-            ergebnis["bleibt"] = quelle.exists()  # Adobe soll die Datei noch öffnen können
-            e.aufraeumen(0)
-            ergebnis["weg"] = not quelle.exists() and not e.geladen
+            ergebnis["rest_downloads"] = list(e.geladen)
             neu = e.umbenennen("IMG_1.pdf", "Spendenbescheinigung DRK 23.04.05")
             e.verschieben(neu, kategorien.NACH_SCHLUESSEL["spenden"], "")
             try:
@@ -60,10 +60,16 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
 
     with sync_playwright() as p:
         ordner = str(erweiterung.ORDNER)
+        einstellungen, laden = tmp_path / "profil" / "Default" / "Preferences", tmp_path / "laden"
+        einstellungen.parent.mkdir(parents=True)
+        einstellungen.write_text(json.dumps({"download": {"default_directory": str(laden), "prompt_for_download": False}}), "utf-8")
         k = p.chromium.launch_persistent_context(str(tmp_path / "profil"), channel="msedge", headless=True, ignore_default_args=["--disable-extensions"],
                                                  args=[f"--disable-extensions-except={ordner}", f"--load-extension={ordner}"])
         dienst = k.service_workers[0] if k.service_workers else k.wait_for_event("serviceworker", timeout=10000)
         s = k.new_page()
+        # Playwright leitet Downloads sonst um und vergibt selbst die Namen
+        k.new_cdp_session(s).send("Browser.setDownloadBehavior", {"behavior": "default"})
+        dienst.evaluate("() => { self.namen = []; chrome.downloads.onChanged.addListener(d => d.filename && namen.push(d.filename.current)); }")
         s.goto(f"{server}/zeile")
         if art == "schwer":
             s.evaluate(SCHWER)
@@ -82,6 +88,7 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
                 s.locator("main .punkt").first.click()
             s.wait_for_timeout(500)
         log = s.evaluate("log")
+        geladen = [Path(n) for n in dienst.evaluate("namen")]
         e.schliessen()
         k.close()
     assert "fehler" not in ergebnis, ergebnis
@@ -89,7 +96,9 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
     assert ergebnis["namen"] == ["IMG_1.pdf", "Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"] and ergebnis["datei"] == b"%PDF"
     assert "->Sonderausgaben/Spenden und Mitgliedsbeiträge" in log and "nicht eindeutig" in ergebnis["unbekannt"]
     assert {x for x in log if not x.startswith("->")} == {"Herunterladen", "Verschieben"}
-    assert ergebnis["bleibt"] and ergebnis["weg"]
+    # Es ist nie eine Datei entstanden, also hat Edge auch nichts für Adobe
+    assert not geladen and not list((tmp_path / "laden").glob("*")) and ergebnis["rest_downloads"] == []
+    assert ergebnis["auswahl"] == {"kind": ["Lena", "Paul"], "konto": ["ING 1", "DKB"], "objekt": ["Weg 7"]}
     text = bericht.DATEI.read_text("utf-8", "replace")
     assert "Bereich nicht gefunden" in text and "role=dialog" in text.replace('"', "") and "Scan (3)" not in text
     assert ergebnis["rest"] == ["Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"]

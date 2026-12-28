@@ -141,6 +141,28 @@ def ziel_finden(texte: list[dict], k: kategorien.Kategorie, wer: str) -> dict | 
     return funde[0] if len(funde) == 1 else None
 
 
+def auswahl_finden(texte: list[dict]) -> dict[str, list[str]]:
+    """Kinder, Konten und Objekte, die in der Liste „Verschieben“ stehen, genau so geschrieben wie dort."""
+    bekannt = {_eng(x.split("|")[0]) for q in kategorien.ALLE for x in (q.bereich, q.punkt)}
+    gekuerzt = tuple(_eng(q.punkt.split("|")[0]) for q in kategorien.ALLE if "|" in q.punkt)
+    trenner = r"[\s:/>|›»–-]+"
+    ergebnis: dict[str, list[str]] = {}
+    for je in ("kind", "konto", "objekt"):
+        punkte = [k for k in kategorien.ALLE if k.je == je]
+        namen: list[str] = []
+        for i, t in enumerate(texte):
+            zeile, danach = t["text"].strip(), _eng(texte[i + 1]["text"]) if i + 1 < len(texte) else ""
+            for k in punkte:
+                anfang, _, rest = k.punkt.partition("|")
+                eine = re.fullmatch(rf"{re.escape(k.bereich)}{trenner}(.+?){trenner}{re.escape(anfang)}{'.*' if rest else ''}", zeile, re.I)
+                name = eine[1] if eine else zeile if danach and (danach.startswith(_eng(anfang)) if rest else danach == _eng(anfang)) else ""
+                # Nur anbieten, was sich beim Verschieben auch wiederfinden lässt
+                if name and name not in namen and _eng(name) and _eng(name) not in bekannt and not _eng(name).startswith(gekuerzt) and ziel_finden(texte, k, name):
+                    namen.append(name)
+        ergebnis[je] = namen
+    return ergebnis
+
+
 def einstellungen_datei() -> Path:
     return mandanten_ordner().parent / "portal.json"
 

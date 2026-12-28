@@ -8,6 +8,7 @@ import queue
 import tempfile
 import threading
 import tkinter as tk
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog
 
@@ -285,6 +286,8 @@ class Fenster(ttk.Window):
                             p.lernen(self.stopp.is_set, melden=lambda text: self.post.put(("status", text)))
                         else:
                             p.lernen(self.stopp.is_set)
+                    if erweiterung:
+                        m = self.auswahl_holen(p, m)
                     self.portal_lesen(p, m, Path(ordner))
                     self.post.put(("portal_bereit", None))
                     was = self.naechster(p, auftraege)
@@ -313,6 +316,18 @@ class Fenster(ttk.Window):
             p.pause(0.3)
         bericht.schritt("weiter")
         return auftraege.get()
+
+    def auswahl_holen(self, p, m: mandant.Mandant) -> mandant.Mandant:
+        """Kinder, Konten und Objekte so, wie ADDISON sie anbietet. Gilt nur für diesen Lauf, gespeichert wird nichts."""
+        self.post.put(("status", "Kinder, Konten und Objekte werden aus ADDISON gelesen …"))
+        try:
+            fund = p.auswahl(p.namen())
+        except Exception as e:  # ohne Auswahl geht es weiter, dann wird von Hand eingetippt
+            bericht.schreiben("Auswahl nicht gelesen", e, p.kontext.pages, klartext=type(e).__name__ == "PortalFehler")
+            return m
+        m = replace(m, kinder=fund.get("kind") or m.kinder, konten=fund.get("konto") or m.konten, objekte=fund.get("objekt") or m.objekte)
+        self.post.put(("auswahl", m))
+        return m
 
     def portal_lesen(self, p, m: mandant.Mandant, ordner: Path) -> None:
         namen = p.namen()
@@ -424,6 +439,8 @@ class Fenster(ttk.Window):
             art, inhalt = self.post.get()
             if art == "status":
                 self.status.set(inhalt)
+            elif art == "auswahl":
+                self.m = inhalt
             elif art == "anzahl":
                 self.balken.configure(value=0, maximum=max(1, inhalt))
             elif art == "frage":
@@ -543,6 +560,8 @@ class Fenster(ttk.Window):
             frei = bool(k and k.je and k.je != "person")  # Kind, Konto oder Objekt darf man auch eintippen
             wer.configure(values=list(moeglich), state="normal" if frei else "readonly" if moeglich else "disabled")
             wer.set(next((t for t, w in moeglich.items() if w == v.wer), v.wer if frei and v.wer != "ehegatte" else ""))
+            if frei and not wer.get() and len(moeglich) == 1:
+                wer.set(next(iter(moeglich)))
 
         if k := kategorien.NACH_SCHLUESSEL.get(v.kategorie):
             bereich.set(lesbar(k))
