@@ -1,4 +1,4 @@
-"""ADDISON Direkt nachgebaut: python -m pytest testdaten/test_portal.py   (öffnet Edge unsichtbar)"""
+"""ADDISON Direkt nachgebaut: python -m pytest tests/test_portal.py   (öffnet Edge unsichtbar)"""
 
 import http.server
 import json

@@ -1,0 +1,6 @@
+cryptography==51.0.1
+httpx==0.29.0
+pillow==13.0.0
+playwright>=1.49,<2
+pypdfium2==5.15.2
+ttkbootstrap==2.2.12

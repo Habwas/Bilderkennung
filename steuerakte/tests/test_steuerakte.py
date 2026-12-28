@@ -1,4 +1,4 @@
-"""Schnelle Tests ohne KI: python -m pytest testdaten/test_steuerakte.py"""
+"""Schnelle Tests ohne KI: python -m pytest tests/test_steuerakte.py"""
 
 import io
 from datetime import date

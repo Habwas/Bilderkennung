@@ -1,4 +1,4 @@
-"""Die Edge-Erweiterung am nachgebauten Portal: python -m pytest testdaten/test_erweiterung.py"""
+"""Die Edge-Erweiterung am nachgebauten Portal: python -m pytest tests/test_erweiterung.py"""
 
 import json
 import shutil
@@ -12,7 +12,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import sync_playwright
 
 from steuerakte import bericht, erweiterung, kategorien, portal
-from testdaten.test_portal import ZIELE, server  # noqa: F401
+from tests.test_portal import ZIELE, server  # noqa: F401
 
 
 # Macht den Nachbau schwieriger: Belege und Menü gekapselt, Symbol als Text im Menü, Menü öffnet schon beim Drücken

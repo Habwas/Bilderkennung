@@ -1,6 +1,6 @@
 """Erfundene Steuerunterlagen erzeugen und mit den echten Modellen einordnen.
 
-    python -m testdaten.steuerakte_probe          alle Fälle, zeigt Treffer und Zeit
+    python -m tests.steuerakte_probe          alle Fälle, zeigt Treffer und Zeit
 """
 
 import io

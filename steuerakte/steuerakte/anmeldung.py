@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from rechnungsassistent import tresor
+from . import tresor
 
 from .mandant import ordner
 

@@ -1,7 +1,8 @@
-"""Verschlüsseltes Speichern und Eintragen der Anmeldung: python -m pytest testdaten/test_anmeldung.py"""
+"""Verschlüsseltes Speichern und Eintragen der Anmeldung: python -m pytest tests/test_anmeldung.py"""
 
 import http.server
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -55,3 +56,12 @@ def test_eintragen(tmp_path, monkeypatch):
     finally:
         p.schliessen()
         s.shutdown()
+
+
+def test_tresor_ist_aktuell():
+    """tresor.py ist eine Kopie, damit sich der Ordner „steuerakte“ allein weitergeben lässt."""
+    projekt = Path(__file__).resolve().parents[2]
+    original = projekt / "dokument_auslesen" / "rechnungsassistent" / "tresor.py"
+    if not original.is_file():
+        pytest.skip("nur im Entwicklungsordner")
+    assert original.read_text("utf-8") == (projekt / "steuerakte" / "steuerakte" / "tresor.py").read_text("utf-8")

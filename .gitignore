@@ -9,7 +9,7 @@ freigabe.ini
 .env
 
 # Erzeugte Testdaten und Ergebnisse
-testdaten/ausgabe/
+ausgabe/
 *.ausgelesen.txt
 
 # Belege gehören nicht ins Repository
@@ -20,7 +20,7 @@ testdaten/ausgabe/
 
 # Berichte vom Kanzleirechner
 Fehlerbericht.txt
-addison_aufnahme/Aufnahme *.txt
+Aufnahme *.txt
 
 # Verbindung zwischen Programm und Edge-Erweiterung, entsteht bei jedem Start neu
-edge_erweiterung/verbindung.json
+steuerakte/edge_erweiterung/verbindung.json
