@@ -8,4 +8,5 @@ pypdf==7.4.0
 pypdfium2==5.15.2
 python-stdnum==2.2
 segno==1.6.6
+ttkbootstrap==2.2.12
 zxing-cpp==3.2.2
