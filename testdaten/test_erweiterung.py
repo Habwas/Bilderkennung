@@ -1,6 +1,7 @@
 """Die Edge-Erweiterung am nachgebauten Portal: python -m pytest testdaten/test_erweiterung.py"""
 
 import json
+import shutil
 import threading
 from pathlib import Path
 import urllib.request
@@ -141,3 +142,47 @@ def test_zugeklappt(monkeypatch):
         k = kategorien.NACH_SCHLUESSEL[schluessel]
         _, ziel = e._ziel(k, wer)
         assert zeilen()[ziel["nr"] - 1] == kategorien.pfad(k, wer)
+
+
+def test_nur_start(server, tmp_path, monkeypatch):  # noqa: F811
+    """Ohne Klick auf das Symbol, und eine ältere Fassung der Erweiterung lädt sich vorher selbst neu."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(bericht, "DATEI", tmp_path / "Fehlerbericht.txt")
+    ordner = tmp_path / "erweiterung"
+    shutil.copytree(erweiterung.ORDNER, ordner, ignore=shutil.ignore_patterns("verbindung.json"))
+    monkeypatch.setattr(erweiterung, "ORDNER", ordner)
+    manifest = (ordner / "manifest.json").read_text("utf-8")
+    alt = json.loads(manifest)
+    (ordner / "manifest.json").write_text(json.dumps({**alt, "version": "1.9"}), "utf-8")
+    portal.merken(punkte="main > div.karte > span.fuss > button.punkt")
+    with sync_playwright() as p:
+        k = p.chromium.launch_persistent_context(str(tmp_path / "profil"), channel="msedge", headless=True, ignore_default_args=["--disable-extensions"],
+                                                 args=[f"--disable-extensions-except={ordner}", f"--load-extension={ordner}"])
+        dienst = k.service_workers[0] if k.service_workers else k.wait_for_event("serviceworker", timeout=10000)
+        dienst.evaluate("chrome.storage.local.set({seiten: ['http://127.0.0.1/*']})")  # so, als wäre das Symbol früher schon angeklickt worden
+        s = k.new_page()
+        s.goto("about:blank")
+        (ordner / "manifest.json").write_text(manifest, "utf-8")
+        e, ergebnis = erweiterung.Erweiterung(), {}
+
+        def arbeiten():
+            try:
+                e.verbinden()
+                ergebnis["version"] = e.gruss["version"]
+                if not e.namen():
+                    e.lernen(sekunden=20)
+                ergebnis["namen"] = e.namen()
+            except Exception as f:
+                ergebnis["fehler"] = repr(f)
+            ergebnis["ende"] = True
+
+        threading.Thread(target=arbeiten, daemon=True).start()
+        s.goto(f"{server}/zeile")
+        for i in range(70):
+            if ergebnis.get("ende"):
+                break
+            s.wait_for_timeout(500)
+        e.schliessen()
+        k.close()
+    assert ergebnis == {"version": alt["version"], "namen": ["IMG_1.pdf", "Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"], "ende": True}
+    assert not e.datei.exists()

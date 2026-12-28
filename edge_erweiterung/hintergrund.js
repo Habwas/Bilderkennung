@@ -6,8 +6,8 @@ const fehlt = {};  // je Tab: Adressen eingebetteter Rahmen, für die Edge noch 
 async function fremdeRahmen(tabId) {
   const r = await chrome.scripting.executeScript({target: {tabId, allFrames: true}, func: () =>
     [...document.querySelectorAll('iframe,frame')].filter(f => { const g = f.getBoundingClientRect(); return g.width > 250 && g.height > 150 && /^https:/.test(f.src) && new URL(f.src).origin !== location.origin; }).map(f => new URL(f.src).origin + '/*')});
-  const aus = [];
-  for (const o of new Set(r.flatMap(x => x.result || []))) if (!await chrome.permissions.contains({origins: [o]})) aus.push(o);
+  const aus = [], {abgelehnt = []} = await chrome.storage.local.get('abgelehnt');
+  for (const o of new Set(r.flatMap(x => x.result || []))) if (!abgelehnt.includes(o) && !await chrome.permissions.contains({origins: [o]})) aus.push(o);
   return aus;
 }
 
@@ -72,6 +72,11 @@ async function verbindung() {
 
 async function ausfuehren(tabId, a) {
   if (a.was === 'zurueck') { await chrome.tabs.goBack(tabId); return true; }
+  if (a.was === 'vorne') {  // verdeckte Seiten bremst Edge, dann gehen Menüs nicht auf
+    const t = await chrome.tabs.update(tabId, {active: true}), w = await chrome.windows.get(t.windowId);
+    await chrome.windows.update(t.windowId, w.state === 'minimized' ? {focused: true, state: 'normal'} : {focused: true});
+    return true;
+  }
   if (a.was === 'fangen') {
     if (a.an) await chrome.scripting.executeScript({target: {tabId, allFrames: true}, world: 'MAIN', func: freigabeVerzoegern});
     fangen = a.an ? {tabId, bis: Date.now() + 95000} : null;
@@ -101,36 +106,91 @@ async function ausfuehren(tabId, a) {
   return r.filter(x => x.result !== null && x.result !== undefined).map(x => ({rahmen: x.frameId, wert: x.result}));
 }
 
-async function starten(tab) {
-  const ich = ++lauf;
-  // Muss vor jedem Warten stehen, sonst zählt es für Edge nicht mehr als Klick
-  if (fehlt[tab.id]) { const origins = fehlt[tab.id]; delete fehlt[tab.id]; try { await chrome.permissions.request({origins}); } catch {} }
-  let fremd = [];
-  try { fremd = await fremdeRahmen(tab.id); } catch {}
-  if (fremd.length) fehlt[tab.id] = fremd;
-  let senden;
-  try {
-    senden = await verbindung();
-    const r = await senden('/hallo', {version: chrome.runtime.getManifest().version, fremd: fremd.length});
-    if (!r.ok) throw new Error('Schlüssel');
-  } catch {
-    zeichen('!', 'Bitte zuerst im Programm „Steuerakte sortieren“ auf Start klicken.', '#b3261e');
-    return;
-  }
-  zeichen('an', 'Verbunden. Bitte in diesem Tab nicht klicken, solange das Programm arbeitet.');
-  while (ich === lauf) {
-    await chrome.storage.session.set({zuletzt: Date.now()});  // hält diesen Dienst wach
-    let a;
-    try { a = await (await senden('/auftrag')).json(); } catch { break; }
-    if (a.was === 'ende') break;
-    if (a.was === 'nichts') continue;
-    let antwort;
-    try { antwort = {nr: a.nr, ergebnis: await ausfuehren(tab.id, a)}; }
-    catch (e) { antwort = {nr: a.nr, fehler: String(e && e.message || e).slice(0, 300)}; }
-    try { await senden('/antwort', antwort); } catch { break; }
-  }
-  if (ich === lauf) zeichen('', 'Steuerakte: diesen Ordner sortieren');
+const pause = ms => new Promise(ja => setTimeout(ja, ms));
+
+// Der zuletzt benutzte Tab der Seite, auf der das Symbol schon einmal angeklickt wurde
+async function besterTab() {
+  const {seiten = []} = await chrome.storage.local.get('seiten');
+  if (!seiten.length) return null;
+  const tabs = await chrome.tabs.query({url: seiten});
+  return tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0] || null;
 }
 
-chrome.action.onClicked.addListener(starten);
+// selbst: ohne Klick auf das Symbol, dann bleibt ein Fehlschlag still
+async function arbeiten(tabId, selbst) {
+  const ich = ++lauf;
+  aktiv = ich;
+  try {
+    let senden, soll;
+    const version = chrome.runtime.getManifest().version;
+    const {neu} = await chrome.storage.local.get('neu');
+    try {
+      senden = await verbindung();
+      let fremd = [];
+      try { fremd = await fremdeRahmen(tabId); } catch {}
+      if (fremd.length) fehlt[tabId] = fremd;
+      const r = await senden('/hallo', {version, selbst, fremd: fremd.length, neu: neu || ''});
+      if (!r.ok) throw new Error('abgelehnt');
+      soll = (await r.json()).soll;
+    } catch {
+      if (!selbst) zeichen('!', 'Bitte zuerst im Programm „Steuerakte sortieren“ auf Start klicken.', '#b3261e');
+      return;
+    }
+    if (soll && soll !== version && neu !== soll) {  // neue Fassung liegt schon im Ordner: einmal selbst neu laden
+      await chrome.storage.local.set({neu: soll});
+      chrome.runtime.reload();
+      return;
+    }
+    zeichen('an', 'Verbunden. Bitte in diesem Tab nicht klicken, solange das Programm arbeitet.');
+    while (ich === lauf) {
+      await chrome.storage.session.set({zuletzt: Date.now()});  // hält diesen Dienst wach
+      let a;
+      try { a = await (await senden('/auftrag')).json(); } catch { break; }
+      if (a.was === 'ende') break;
+      if (a.was === 'nichts') continue;
+      let antwort;
+      try {
+        if (a.was === 'tab_waehlen') {  // der Mensch hat den Ordner vielleicht in einem anderen Tab geöffnet
+          if (selbst) tabId = ((await besterTab()) || {id: tabId}).id;
+          antwort = {nr: a.nr, ergebnis: true};
+        } else antwort = {nr: a.nr, ergebnis: await ausfuehren(tabId, a)};
+      } catch (e) { antwort = {nr: a.nr, fehler: String(e && e.message || e).slice(0, 300)}; }
+      try { await senden('/antwort', antwort); } catch { break; }
+    }
+    if (ich === lauf) zeichen('', 'Steuerakte: diesen Ordner sortieren');
+  } finally { if (aktiv === ich) aktiv = 0; }
+}
+
+// Klick auf das Symbol: nur beim ersten Mal nötig, danach darf die Erweiterung auf dieser Seite von selbst anfangen
+async function starten(tab) {
+  const eigene = /^https:/.test(tab.url || '') ? [new URL(tab.url).origin + '/*'] : [], fremde = fehlt[tab.id] || [];
+  delete fehlt[tab.id];
+  if (eigene.length || fremde.length) {
+    // Muss vor jedem Warten stehen, sonst zählt es für Edge nicht mehr als Klick
+    let ja = false;
+    try { ja = await chrome.permissions.request({origins: [...eigene, ...fremde]}); } catch {}
+    const {seiten = [], abgelehnt = []} = await chrome.storage.local.get(['seiten', 'abgelehnt']);
+    if (ja) await chrome.storage.local.set({seiten: [...new Set([...seiten, ...eigene])]});
+    else await chrome.storage.local.set({abgelehnt: [...new Set([...abgelehnt, ...fremde])]});  // nicht jedes Mal neu fragen
+  }
+  await arbeiten(tab.id, false);
+}
+
+// Solange die Seite offen ist, alle zwei Sekunden nachsehen, ob im Programm Start gedrückt wurde
+let aktiv = 0, wacht = false;
+async function wachen() {
+  if (wacht) return;
+  wacht = true;
+  try {
+    for (let tab; (tab = await besterTab()); await pause(2000)) if (!aktiv) await arbeiten(tab.id, true);
+  } catch {} finally { wacht = false; }
+}
+
+chrome.action.onClicked.addListener(tab => starten(tab).finally(wachen));
+chrome.alarms.create('wachen', {periodInMinutes: 0.5});
+chrome.alarms.onAlarm.addListener(wachen);
+chrome.tabs.onUpdated.addListener(wachen);
+chrome.tabs.onActivated.addListener(wachen);
+chrome.runtime.onStartup.addListener(wachen);
+wachen();
 self.starten = starten;

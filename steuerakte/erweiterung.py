@@ -7,6 +7,7 @@ andere Programme und Webseiten fern. Hier wird entschieden und gewartet, die Erw
 from __future__ import annotations
 
 import base64
+import ctypes
 import http.server
 import itertools
 import json
@@ -51,6 +52,8 @@ class Erweiterung:
         self._gefragt = False
         # Eigene Downloads, die noch gelöscht werden müssen, auch vom letzten Mal: [Nummer, Datei, Zeitpunkt]
         self.geladen: list[list] = einstellungen().get("geladen", [])
+        self.soll = json.loads((ORDNER / "manifest.json").read_text("utf-8"))["version"]
+        self.begonnen = False  # ab dann wechselt nur noch ein Klick des Menschen den Tab
         self.schluessel = secrets.token_urlsafe(32)
         ich = self
 
@@ -68,8 +71,14 @@ class Erweiterung:
                 ich.zuletzt = time.monotonic()
                 antwort: dict = {}
                 if self.path == "/hallo":
-                    ich.gruss = daten
-                    ich.verbunden.set()
+                    if daten.get("selbst") and (ich.begonnen or ich.verbunden.is_set()):
+                        self.send_error(409)
+                        return
+                    antwort = {"soll": ich.soll}
+                    # Eine ältere Fassung, die das kann, lädt sich jetzt selbst neu und meldet sich gleich wieder
+                    if daten.get("version") == ich.soll or "neu" not in daten or daten["neu"] == ich.soll:
+                        ich.gruss = daten
+                        ich.verbunden.set()
                 elif self.path == "/antwort":
                     ich.antworten.put(daten)
                 elif self.path == "/auftrag":
@@ -101,26 +110,38 @@ class Erweiterung:
 
     def verbinden(self, melden=lambda text: None) -> None:
         bericht.schritt("wartet")
-        soll = json.loads((ORDNER / "manifest.json").read_text("utf-8"))["version"]
+        beginn, erinnert = time.monotonic(), False
         while True:
             while not self.verbunden.wait(0.3):
                 if self.abbruch():
                     raise PortalFehler("Angehalten.")
-            self.verbunden.clear()
-            if self.gruss.get("version") != soll:
+                if not erinnert and time.monotonic() - beginn > 12:
+                    erinnert = True
+                    melden("Bitte in Edge den Kunden und den Ordner „Sonstiges“ öffnen. Nur beim ersten Mal: dort auf das Symbol „Steuerakte sortieren“ "
+                           "klicken und „Zulassen“ wählen.")
+            if self.gruss.get("version") != self.soll:
                 raise PortalFehler("Die Erweiterung in Edge ist noch die alte. Bitte edge://extensions öffnen, bei „Steuerakte sortieren“ auf „Neu laden“ "
                                    "klicken, die ADDISON-Seite mit F5 neu laden und wieder auf Start klicken.")
             if not self.gruss.get("fremd") or self._gefragt:
                 break
             self._gefragt = True  # nur einmal: Wer ablehnt, soll trotzdem weiterkommen
+            self.begonnen = True  # jetzt zählt nur der Klick des Menschen
+            self.verbunden.clear()
             bericht.schritt("Eingebettete Seite braucht Erlaubnis")
             text = "Bitte noch einmal auf das Symbol „Steuerakte sortieren“ klicken und die Frage von Edge mit „Zulassen“ beantworten."
             melden(text)
             self.ruf("hinweis", text)
+        self.begonnen = True
         self.ruf("hinweis", "")
         bericht.schritt("Erweiterung verbunden")
+        self.vorne()
 
     def schliessen(self) -> None:
+        try:  # nur die eigene Datei: Ein neuer Lauf kann seine schon hingelegt haben
+            if self.schluessel in self.datei.read_text("utf-8"):
+                self.datei.unlink()
+        except OSError:
+            pass
         if self.zuletzt:
             self.aufraeumen(0)
         self.zu = True
@@ -128,6 +149,14 @@ class Erweiterung:
         time.sleep(0.5)
         self.server.shutdown()
         self.server.server_close()
+
+    def vorne(self) -> None:
+        """Holt die Seite in Edge nach vorn. Verdeckte Seiten werden gebremst."""
+        try:
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # Edge darf sich nach vorn stellen
+        except (AttributeError, OSError):
+            pass
+        self._auftrag(was="vorne")
 
     def aufraeumen(self, alter: float = LIEGEN_LASSEN) -> None:
         """Löscht die eigenen Downloads. Was Adobe noch offen hält, kommt beim nächsten Mal dran."""
@@ -193,13 +222,22 @@ class Erweiterung:
             melden(text)
             self.ruf("hinweis", text)
 
+        bekannt = self.punkte
         bericht.schritt("Warte auf Klick auf die drei Punkte")
         self.ruf("gelernt")  # ab hier hört die Seite auf Klicks
         if self.ruf("menue_da", "Verschieben"):
             self.ruf("escape")  # zu früh geöffnet: schließen, damit der nächste Klick zählt
-        sagen("Bitte jetzt bei einem Beleg einmal auf die drei Punkte (⋮) klicken.")
+        sagen("Bitte den Kunden und den Ordner „Sonstiges“ öffnen. Es geht dann von selbst weiter. Falls nicht: einmal auf die drei Punkte (⋮) eines Belegs klicken."
+              if bekannt else "Bitte jetzt bei einem Beleg einmal auf die drei Punkte (⋮) klicken.")
         start, berichte, erinnert = time.monotonic(), 0, False
         while time.monotonic() - start < sekunden and not abbruch():
+            if bekannt:
+                self._auftrag(was="tab_waehlen")
+                self.punkte = bekannt
+                if self._liste():
+                    self.ruf("hinweis", "")
+                    return
+                self.punkte = ""
             if r := self.ruf("gelernt"):
                 sel = r[0]["wert"]
                 menue = self._bis(lambda: self.ruf("menue_da", "Verschieben") and self.ruf("menue_da", "Herunterladen"), 3)
@@ -217,7 +255,7 @@ class Erweiterung:
                     self._diagnose(grund, sel)
                 sagen(f"Klick gesehen, aber: {grund}. Waren es die drei Punkte bei einem Beleg? Sonst bitte noch einmal. "
                       "Falls es wieder nicht geht: im Programm auf „Fehlerbericht“.")
-            elif not erinnert and time.monotonic() - start > 40:
+            elif not bekannt and not erinnert and time.monotonic() - start > 40:
                 erinnert = True
                 self._diagnose("Seit 40 Sekunden kein Klick angekommen", "")
                 sagen("Es kommt kein Klick an. Bitte die Seite mit F5 neu laden, im Programm neu auf Start und dann in genau diesem Tab auf das Symbol klicken.")

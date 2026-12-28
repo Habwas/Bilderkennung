@@ -276,7 +276,7 @@ class Fenster(ttk.Window):
             try:
                 p = portal.Portal(adresse) if not erweiterung else erweiterung.Erweiterung(self.stopp.is_set)
                 if erweiterung:
-                    self.post.put(("status", "Jetzt in Edge den Kunden und den Ordner „Sonstiges“ öffnen und oben rechts auf das Symbol „Steuerakte sortieren“ klicken."))
+                    self.post.put(("status", "Die ADDISON-Seite in Edge wird gesucht …"))
                     p.verbinden(lambda text: self.post.put(("status", text)))
                     auftraege.put(("weiter",))
                 elif zugang := anmeldung.laden():
@@ -297,7 +297,7 @@ class Fenster(ttk.Window):
                                          "(„Sonstiges“)\n\nSiehst du dort die Belege? Dann hier auf OK klicken.")))
                 while (was := self.naechster(p, auftraege))[0] == "weiter":
                     if not p.namen():
-                        self.post.put(("status", "Nur beim ersten Mal: Bitte im Browser bei einem Beleg einmal auf die drei Punkte (⋮) klicken."))
+                        self.post.put(("status", "Bitte in Edge den Ordner „Sonstiges“ öffnen."))
                         if erweiterung:
                             p.lernen(self.stopp.is_set, melden=lambda text: self.post.put(("status", text)))
                         else:
@@ -371,6 +371,8 @@ class Fenster(ttk.Window):
             self.post.put(("vorschlag", (v, name)))
 
     def portal_einsortieren(self, portal, p, belege: list[tuple]) -> None:
+        if hasattr(p, "vorne"):
+            p.vorne()
         zeilen, vergeben, fehler, folge = [], {n.lower() for n in p.namen()}, 0, 0
         for i, (zeile, name, neu, schluessel, wer) in enumerate(belege, 1):
             if self.stopp.is_set():
