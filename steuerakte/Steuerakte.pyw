@@ -599,7 +599,9 @@ class Fenster(ttk.Window):
                 if self.abgeleitet and inhalt.text:  # gelesen wurde noch ohne den Ehegatten
                     erkennen.mensch_pruefen(inhalt, self.m)
                 self.schon_beantwortet(inhalt)
-                self.eintraege[zeile] = {"v": inhalt, "name": ablage.dateiname(inhalt, name or ""), "geprueft": inhalt.sicher, "portal": name}
+                neu = ablage.dateiname(inhalt, name or "")
+                self.eintraege[zeile] = {"v": inhalt, "name": neu, "geprueft": inhalt.sicher, "portal": name,
+                                         "vorschlag": neu, "original": ablage.sauber(ablage.ohne_endung(name or inhalt.datei.name))}
                 self.zeigen(zeile)
                 self.ehegatte_ableiten()
                 self.balken.step(0.999)
@@ -730,13 +732,16 @@ class Fenster(ttk.Window):
         f.transient(self)
         r = ttk.Frame(f, padding=14)
         r.pack(fill="both", expand=True)
-        name = ttk.Entry(r, width=70)
-        name.insert(0, e["name"])
+        # Zur Auswahl stehen immer der Vorschlag und der Originalname, eintippen geht auch
+        name = ttk.Combobox(r, width=68, values=list(dict.fromkeys(n for n in (e["name"], e["vorschlag"], e["original"]) if n)))
+        name.set(e["name"])
         bereich = ttk.Combobox(r, state="readonly", values=list(NAMEN), width=68, height=20)
         wer = ttk.Combobox(r, state="readonly", width=68)
         for i, (titel, feld) in enumerate((("Neuer Name", name), ("Bereich", bereich))):
             ttk.Label(r, text=titel).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=4)
             feld.grid(row=i, column=1, pady=4)
+        ttk.Button(r, text="Originalname", command=lambda: name.set(e["original"]), bootstyle="secondary",
+                   state="normal" if e["original"] else "disabled").grid(row=0, column=2, padx=(8, 0))
         r.columnconfigure(0, minsize=190)  # damit das Fenster beim Wechsel nicht springt
         frage, hinweis = ttk.Label(r), ttk.Label(r, wraplength=480, justify="left", bootstyle="secondary")
 
@@ -784,7 +789,7 @@ class Fenster(ttk.Window):
             if not ablage.sauber(name.get()) or not k:
                 messagebox.showinfo("Ändern", "Bitte Name und Bereich ausfüllen.", parent=f)
                 return
-            if ablage.nur_zahlen(name.get()):
+            if ablage.nur_zahlen(name.get()) and ablage.sauber(name.get()) != e["original"]:  # den Originalnamen darf ein Mensch behalten
                 messagebox.showinfo("Ändern", "Der Name darf nicht nur aus Zahlen bestehen.", parent=f)
                 return
             if k.je and not gehoert:
@@ -808,7 +813,7 @@ class Fenster(ttk.Window):
             self.ehegatte_ableiten()
             f.destroy()
 
-        self.felder = {"bereich": bereich, "wer": wer, "frage": frage, "hinweis": hinweis, "wechsel": gewechselt, "fertig": uebernehmen}  # für den Test
+        self.felder = {"name": name, "bereich": bereich, "wer": wer, "frage": frage, "hinweis": hinweis, "wechsel": gewechselt, "fertig": uebernehmen}  # für den Test
         ttk.Button(r, text="Übernehmen", command=uebernehmen).grid(row=5, column=1, sticky="e", pady=(10, 0))
         f.grab_set()
 

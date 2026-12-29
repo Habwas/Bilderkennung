@@ -127,6 +127,7 @@ def test_fenster_aendern(monkeypatch, tmp_path):
             d["wechsel"]()
 
         assert not d["wer"].grid_info()
+        assert d["name"].get() == f.eintraege[zeile]["name"] and "a" in d["name"].cget("values")
         f.post.put(("anzahl", 2))
         f.post.put(("datei", None))
         f.abholen()
@@ -154,6 +155,23 @@ def test_fenster_aendern(monkeypatch, tmp_path):
         d["wer"].set("ING 1")
         d["fertig"]()
         assert (v.kategorie, v.wer, f.m.konten) == ("kapital_ertraege", "ING 1", ["ING 1"])
+
+        # Der Originalname steht immer zur Wahl, auch wenn er nur aus Zahlen besteht
+        x = modul.erkennen.Vorschlag(Path("1.pdf"), kategorie="spenden", art="Spendenbescheinigung", absender="DRK")
+        f.post.put(("vorschlag", (x, "20250617.pdf")))
+        f.abholen()
+        zeile = f.liste.get_children()[-1]
+        f.liste.selection_set(zeile)
+        for gewaehlt in ("20250617", "Spendenbescheinigung DRK"):  # und zurück zum Vorschlag
+            f.aendern()
+            assert {"20250617", "Spendenbescheinigung DRK"} == set(f.felder["name"].cget("values"))
+            f.felder["name"].set(gewaehlt)
+            f.felder["fertig"]()
+            assert f.eintraege[zeile]["name"] == gewaehlt
+        f.aendern()
+        f.felder["name"].set("4711")
+        f.felder["fertig"]()
+        assert "nur aus Zahlen" in meldungen[-1]
 
         # Einmal beantwortet gilt für alle Belege desselben Menschen, auch für später gelesene, aber nicht für andere
         def beleg(name, person, *mehr):
