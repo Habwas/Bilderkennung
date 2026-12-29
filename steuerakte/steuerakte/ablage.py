@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import kategorien
-from .erkennen import EXCEL, Vorschlag, normal
+from .erkennen import ANDERE, EXCEL, LAEDEN, Vorschlag, normal
 
 DATUM = "%y.%m.%d"  # 5. April 2023 -> 23.04.05
 PRUEFEN = "_Bitte prüfen"
@@ -55,9 +55,6 @@ def _kuerzen(text: str, laenge: int) -> str:
     return " ".join(worte)
 
 
-# Kurzer Name des Ladens, egal wie die Firma genau heißt: „REWE Markt GmbH“ -> „REWE“; hier weitere ergänzen
-LAEDEN = {n.lower().replace(" ", ""): n for n in ("REWE", "EDEKA", "ALDI", "Lidl", "Netto", "PENNY", "Kaufland", "NORMA", "dm", "Rossmann", "OBI", "BAUHAUS", "HORNBACH",
-                                                  "toom", "hagebau", "IKEA", "Saturn", "MediaMarkt", "Aral", "Shell", "Esso", "Conrad", "Thalia", "Amazon", "Action", "TEDi")}
 _NICHTSSAGEND = re.compile(r"(?i)img|image|scans?|gescannt|dokumente?|document|doc|datei|file|fotos?|photo|bild|pic|picture|neue?s?|new|unbenannt|untitled|whatsapp|screenshot|"
                            r"pdf|jpe?g|png|kopie|copy|seite|page|dsc|pxl|camscanner|adobe|test|sonstiges|unterlagen?|anhang|upload|download|at|um|uhr|von|vom|der|die|das|und|nr")
 _ALLGEMEIN = re.compile(r"(?i)rechnung(?:en)?|belege?|bescheinigung|bestätigung|bestaetigung|quittung|bon|kassen(?:zettel|bon|beleg)|mitteilung|schreiben|brief|nachweis|vertrag|bescheid|"
@@ -92,13 +89,27 @@ def sinnvoll(bisher: str, v: Vorschlag) -> bool:
     return len(worte) >= 2 or bool(re.search(r"(?:bescheinigung|rechnung|bescheid|vertrag|versicherung|abrechnung|beitraege|nachweis|auszug)$", eigene[0]))
 
 
+# „Abrechnung“ und „Berechnung“ sind etwas anderes
+_RECHNUNG = re.compile(r"(?i)(?<!ab)(?<!be)rechnung")
+
+
 def dateiname(v: Vorschlag, bisher: str = "") -> str:
+    """Wie _dateiname. Stand im bisherigen Namen schon „Rechnung“, steht es auch im neuen."""
+    neu, alt = _dateiname(v, bisher), ohne_endung(bisher or v.datei.name)
+    if not _RECHNUNG.search(alt) or _RECHNUNG.search(neu):
+        return neu
+    erstes, _, rest = neu.partition(" ")
+    # „Kassenzettel REWE“ -> „Rechnung REWE“, aber „Zahnreinigung Weber“ -> „Rechnung Zahnreinigung Weber“
+    return sauber(f"Rechnung {rest if rest and (v.kassenzettel or _ALLGEMEIN.fullmatch(normal(erstes))) else neu}")
+
+
+def _dateiname(v: Vorschlag, bisher: str = "") -> str:
     """„Spendenbescheinigung DRK 23.04.05“, ohne Endung. Fehlt das Datum, steht das Steuerjahr da.
 
     bisher: der jetzige Name. Ist er schon sinnvoll, bleibt er. Nie kommt ein Name nur aus Zahlen heraus.
     """
     bisher = bisher or v.datei.name
-    if Path(bisher).suffix.lower() in EXCEL or v.datei.suffix.lower() in EXCEL:
+    if v.bleibt or {Path(bisher).suffix.lower(), v.datei.suffix.lower()} & (EXCEL | ANDERE):
         return ohne_endung(bisher)
     alt = sauber(ohne_endung(bisher))
     if v.art and sinnvoll(alt, v):

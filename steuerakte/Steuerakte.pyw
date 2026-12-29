@@ -25,6 +25,7 @@ def lesbar(k: kategorien.Kategorie) -> str:
 
 
 OHNE = "(ohne Mandant)"
+OCR_HINWEIS = " Für Kassenzettel fehlt das Modell glm-ocr: einmal Steuerakte-Einrichten.bat starten."
 PFLICHTIG, EHEGATTE = "Steuerpflichtige Person", "Ehegatte / Lebenspartner"
 NAMEN = {lesbar(k): k.schluessel for k in kategorien.ALLE}
 FELD = {"kind": "kinder", "konto": "konten", "objekt": "objekte"}
@@ -51,7 +52,7 @@ class Fenster(ttk.Window):
         self.personen: dict[str, str] = {}  # gelesener Name -> "" oder "ehegatte", nur für diese Liste
         self.abgeleitet = ""  # Ehegatte aus den Lohnbescheinigungen, nur für diese Liste und nie gespeichert
         self.stopp = threading.Event()
-        self.laeuft = False
+        self.laeuft = self.ocr_fehlt = False
         self.eintraege: dict[str, dict] = {}  # Zeile -> {"v": Vorschlag, "name": str, "geprueft": bool}
 
         oben = ttk.Frame(self, padding=10)
@@ -112,6 +113,7 @@ class Fenster(ttk.Window):
         rolle.pack(side="right", fill="y")
         self.liste.pack(fill="both", expand=True)
         self.liste.tag_configure("pruefen", background="#fff0c2", foreground="#000000")
+        self.liste.tag_configure("bleibt", background="#e4e4e4", foreground="#808080")
         self.liste.tag_configure("fehler", background="#f8c9c4", foreground="#000000")
         self.liste.bind("<Double-1>", lambda e: self.aendern() if self.liste.identify_row(e.y) else None)
 
@@ -411,8 +413,8 @@ class Fenster(ttk.Window):
             if self.stopp.is_set():
                 break
             self.post.put(("status", f"{i} von {len(namen)}: {name} wird gelesen …"))
-            if Path(name).suffix.lower() in erkennen.EXCEL:
-                v = erkennen.Vorschlag(Path(name), hinweise=[erkennen.EXCEL_HINWEIS])
+            if Path(name).suffix.lower() in erkennen.EXCEL | erkennen.ANDERE:  # gar nicht erst herunterladen
+                v = erkennen.Vorschlag(Path(name), hinweise=[erkennen.BLEIBT])
             elif namen.count(name) > 1:
                 v = erkennen.Vorschlag(Path(name), hinweise=["Mehrere Belege heißen gleich, bitte in ADDISON von Hand"])
             else:
@@ -428,6 +430,7 @@ class Fenster(ttk.Window):
                     if vorher := ablage.doppelte(gelesen).get(datei):
                         v.hinweise.append(f"Gleicher Inhalt wie {namen[int(vorher.stem) - 1]}")
             self.post.put(("vorschlag", (v, name)))
+        self.ocr_fehlt = getattr(ki, "ocr_fehlt", False)
 
     def portal_einsortieren(self, portal, p, belege: list[tuple], m: mandant.Mandant) -> None:
         if hasattr(p, "bereitmachen"):
@@ -473,7 +476,7 @@ class Fenster(ttk.Window):
         if not bereit or not self.portal_belege:
             messagebox.showinfo("Einsortieren", "Es ist kein geprüfter Beleg da. Gelbe Zeilen bitte erst prüfen.")
             return
-        offen = sum(1 for e in self.eintraege.values() if e.get("portal") and not e["geprueft"])
+        offen = sum(1 for e in self.eintraege.values() if e.get("portal") and not e["geprueft"] and not e["v"].bleibt)
         if self.probe.get():
             bereit = bereit[:1]
         if not messagebox.askyesno("Einsortieren", f"{len(bereit)} Beleg(e) {f"von „{self.m.name}“ " if self.m.name else "beim gerade geöffneten Mandanten "}in ADDISON Direkt umbenennen und verschieben?\n\n"
@@ -509,6 +512,8 @@ class Fenster(ttk.Window):
                 if datei in gleiche:
                     v.hinweise.append(f"Gleicher Inhalt wie {gleiche[datei].name}")
                 self.post.put(("vorschlag", v))
+            if getattr(ki, "ocr_fehlt", False):
+                schluss += OCR_HINWEIS
         except erkennen.KiFehler as e:
             schluss = f"Abgebrochen: {e}"
         except Exception as e:
@@ -540,7 +545,7 @@ class Fenster(ttk.Window):
             elif art == "portal_bereit":
                 self.schalten(False)
                 self.einsortieren_knopf.configure(state="normal")
-                self.status.set(inhalt or "Gelesen. Gelbe Zeilen prüfen, dann „In ADDISON einsortieren“.")
+                self.status.set(inhalt or "Gelesen. Gelbe Zeilen prüfen, dann „In ADDISON einsortieren“." + (OCR_HINWEIS if self.ocr_fehlt else ""))
             elif art == "portal_ende":
                 self.portal_belege = None
                 self.schalten(False)
@@ -637,6 +642,9 @@ class Fenster(ttk.Window):
     def zeigen(self, zeile: str) -> None:
         e = self.eintraege[zeile]
         v = e["v"]
+        if v.bleibt:
+            self.liste.item(zeile, tags=("bleibt",), values=(e.get("portal") or v.datei.name, "", "", erkennen.BLEIBT))
+            return
         self.liste.item(zeile, tags=() if e["geprueft"] else ("fehler",) if any(h.startswith(erkennen.FEHLER) for h in v.hinweise) else ("pruefen",), values=(
             e.get("portal") or v.datei.name, e["name"], " / ".join(ablage.zielordner(v)),
             "✓ einsortiert" if e.get("erledigt") else "" if e["geprueft"] else "; ".join(v.hinweise)))
@@ -655,8 +663,7 @@ class Fenster(ttk.Window):
     def bestaetigen(self) -> None:
         offen = 0
         for zeile in self.liste.selection():
-            if self.ist_excel(self.eintraege[zeile]):
-                messagebox.showinfo("Geprüft", erkennen.EXCEL_HINWEIS)
+            if self.eintraege[zeile]["v"].bleibt:
                 continue
             if ablage.zielordner(self.eintraege[zeile]["v"]) == (ablage.PRUEFEN,):
                 offen += 1
@@ -666,10 +673,6 @@ class Fenster(ttk.Window):
             self.zeigen(zeile)
         if offen:
             messagebox.showinfo("Geprüft", f"Bei {offen} Datei(en) fehlt noch der Bereich oder das Konto, Kind oder Objekt. Bitte über „Ändern“ wählen.")
-
-    @staticmethod
-    def ist_excel(e: dict) -> bool:
-        return any(Path(n).suffix.lower() in erkennen.EXCEL for n in (e["v"].datei.name, e.get("portal") or ""))
 
     @staticmethod
     def lernen(v: erkennen.Vorschlag) -> None:
@@ -686,8 +689,7 @@ class Fenster(ttk.Window):
             return
         zeile = self.liste.selection()[0]
         e, m = self.eintraege[zeile], self.m
-        if self.ist_excel(e):
-            messagebox.showinfo("Ändern", erkennen.EXCEL_HINWEIS)
+        if e["v"].bleibt:
             return
         v = e["v"]
         f = ttk.Toplevel(title=v.datei.name)
@@ -800,7 +802,7 @@ class Fenster(ttk.Window):
         except OSError as f:
             messagebox.showerror("Ablegen", f"Das hat nicht geklappt: {f}")
             return
-        offen = sum(not e["geprueft"] for e in self.eintraege.values())
+        offen = sum(not e["geprueft"] and not e["v"].bleibt for e in self.eintraege.values())
         self.status.set(f"{len(zeilen) - fehler} Kopien abgelegt, davon {offen} ungeprüft unter „{ablage.PRUEFEN}“. {fehler} Fehler.")
         if fehler:
             messagebox.showwarning("Ablegen", f"{fehler} Datei(en) konnten nicht kopiert werden. Näheres steht im Protokoll.")

@@ -280,7 +280,7 @@ def test_keine_zahlen_und_excel(tmp_path):
     assert ablage.dateiname(erkennen.Vorschlag(Path("001.pdf")), "0815.pdf") == "Dokument 0815"
     assert ablage.nur_zahlen("2025-06-17") and not ablage.nur_zahlen("Beleg 1")
     v = erkennen.erkennen(tmp_path / "Fahrten 2025.xlsx", Mandant(), None)
-    assert v.hinweise == [erkennen.EXCEL_HINWEIS] and not v.sicher and ablage.dateiname(v) == "Fahrten 2025"
+    assert v.bleibt and not v.sicher and ablage.dateiname(v) == "Fahrten 2025"
     assert ablage.dateiname(erkennen.Vorschlag(Path("2025.xlsx"))) == "2025"  # auch dann nicht umbenennen
 
 
@@ -391,6 +391,18 @@ def test_ehegatte_gilt_fuer_die_liste(monkeypatch, tmp_path):
         assert f.m.ehegatte == "" and f.paar.get() == "" and not frau.sicher and not f.eintraege[z1]["geprueft"] and not f.eintraege[z0]["geprueft"]
         assert f.eintraege[z2]["geprueft"] and spaeter.wer == "ehegatte"
         assert not alle()  # nichts gespeichert
+
+        # Excel und Ähnliches: graue Zeile, keine Meldung, nicht zu prüfen und nicht zu ändern
+        monkeypatch.setattr(modul.messagebox, "showinfo", lambda *a, **k: pytest.fail("Meldung"))
+        for name in ("Fahrten.xlsx", "Thumbs.db"):
+            f.post.put(("vorschlag", (erkennen.erkennen(Path(name), m, None), name)))
+            f.abholen()
+            z = f.liste.get_children()[-1]
+            assert f.liste.item(z, "tags") == ("bleibt",) or list(f.liste.item(z, "tags")) == ["bleibt"]
+            f.liste.selection_set(z)
+            f.bestaetigen()
+            f.aendern()
+            assert not f.eintraege[z]["geprueft"] and f.eintraege[z]["name"] in (name, Path(name).stem)
     finally:
         f.destroy()
 
@@ -441,3 +453,105 @@ def test_mehrere_belege_erst_nachsehen(monkeypatch, tmp_path):
     assert v.hinweise[0] == "FEHLER: 2 Belege in einer Datei, bitte trennen: Seite 1-2 Beleg DRK; Seite 4 Beleg Kita Sonnenschein"
     assert gefragt[-1] == alle_seiten  # auch die Seiten, die sonst nicht gelesen werden
     assert erkennen.MEHRERE in ergebnis([d("1", "Erfundene GmbH")]).hinweise and erkennen.MEHRERE in ergebnis([]).hinweise
+
+
+@pytest.mark.parametrize("bisher,art,neu", [
+    ("Rechnung 12.pdf", "Zahnreinigung", "Rechnung Zahnreinigung Weber 26.01.26"), ("Rechnung_0815.pdf", "Kassenzettel", "Rechnung Weber"),
+    ("RECHNUNG.pdf", "Quittung", "Rechnung Weber 26.01.26"), ("Rechnung 12.pdf", "Handwerkerrechnung", "Handwerkerrechnung Weber 26.01.26"),
+    ("Abrechnung 1.pdf", "Hausgeld", "Hausgeld Weber 26.01.26"), ("scan.pdf", "Zahnreinigung", "Zahnreinigung Weber 26.01.26")])
+def test_rechnung_bleibt_rechnung(bisher, art, neu):
+    assert ablage.dateiname(erkennen.Vorschlag(Path("1.pdf"), art=art, absender="Weber", datum=date(2026, 1, 26)), bisher) == neu
+
+
+def test_absender_am_logo(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    gesehen = []
+
+    def beleg(logo, text, bereich="vorsorge", m=Mandant("Max Mustermann")):
+        monkeypatch.setattr(erkennen, "seiten", lambda d: ([text], 1))
+        monkeypatch.setattr(erkennen, "briefkopf", lambda d: b"bild")
+        ki = KiAttrappe()
+        ki.einordnen = lambda t: {"art": "Beitragsrechnung", "absender": "", "bereich": bereich}
+        ki.logo = lambda bild: gesehen.append(bild) or logo
+        return erkennen.erkennen(Path("a.pdf"), m, ki)
+
+    v = beleg("Musterversicherung", "Beitrag 2025 für Max Mustermann, www.musterversicherung.de")
+    assert (v.absender, v.hinweise) == ("Musterversicherung", [])  # die Internetadresse bestätigt das Logo
+    v = beleg("Telekom", "Beitrag 2025 für Max Mustermann, Kundennummer 1")
+    assert (v.absender, v.hinweise) == ("Telekom", ["Absender am Logo erkannt: „Telekom“, bitte prüfen"])
+    for nichts in ("", "Max Mustermann", "unbekannt"):
+        assert beleg(nichts, "Beitrag 2025 für Max Mustermann").hinweise == [erkennen.UNSICHER]
+    v = beleg("ING", "Zinsen 2025 für Max Mustermann, www.ing.de", "kapital_ertraege", Mandant("Max Mustermann", konten=["ING 4711", "DKB"]))
+    assert (v.wer, v.hinweise) == ("ING 4711", [])
+    assert len(gesehen) == 6
+
+
+BON = """Beispielweg 12
+Tel. 0123 456789
+SCHRAUBEN 4x40 4,99 B
+SUMME EUR 51,92
+Geg. girocard 51,92
+05.04.25 14:22 Bon 4711
+Kasse 3 Bed. 12
+Umtausch bis 05.05.25"""
+
+
+def bon_ki(laden, text=BON, **antwort):
+    ki = KiAttrappe()
+    ki.gefragt, ki.ocr = [], []
+    ki.bon_abschreiben = lambda bild: ki.ocr.append(bild) or text
+    ki.bon_lesen = lambda texte, bild: ki.gefragt.append((texte, bild)) or {"laden": laden, "datum": "05.04.2025", "artikel": ["Schrauben"], "mehrere": False,
+                                                                            "bereich": "arbeit_werbungskosten", **antwort}
+    ki.logo = lambda bild: pytest.fail("Das Bild hat die KI schon gesehen")
+    ki.einordnen = lambda text: pytest.fail("Kassenzettel haben eine eigene Frage")
+    return ki
+
+
+def test_bon_eigens_gelesen(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    foto = tmp_path / "IMG_1.png"
+    Image.new("RGB", (900, 1200), "#555").save(foto)
+    monkeypatch.setattr(erkennen.schrift, "lesen", lambda bilder: [BON] * len(bilder))
+    m = Mandant("Max Mustermann")
+
+    ki = bon_ki("Werkzeug Müller", "Werkzeug\nMüller\n" + BON)  # nur das OCR-Modell hat den Laden gelesen
+    v = erkennen.erkennen(foto, m, ki)
+    assert (ablage.dateiname(v), v.datum, v.hinweise) == ("Kassenzettel Werkzeug Müller", date(2025, 4, 5), [])
+    assert len(ki.gefragt[0][0]) == 2 and ki.gefragt[0][1] and ki.abgeschrieben == 0
+
+    v = erkennen.erkennen(foto, m, bon_ki("Baumarkt Huber", ""))  # nur am Logo erkannt, auch ohne OCR-Modell
+    assert (v.absender, v.hinweise) == ("Baumarkt Huber", ["Absender am Logo erkannt: „Baumarkt Huber“, bitte prüfen"])
+    assert "Bereich bitte bestätigen" in erkennen.erkennen(foto, m, bon_ki("OBI", "OBI\n" + BON, bereich="handwerker")).hinweise
+    assert erkennen.erkennen(foto, m, bon_ki("girocard")).hinweise == [erkennen.UNSICHER]
+    v = erkennen.erkennen(foto, m, bon_ki("", "OBI Markt 12\n" + BON, datum="05.05.2024"))  # erfundenes Datum, zwei stehen da
+    assert (v.absender, v.datum) == ("OBI", None)
+
+
+def test_bon_erkennen():
+    assert erkennen.ist_bon(BON)
+    assert not erkennen.ist_bon("Rechnung Nr. 12, Summe 100,00 EUR, MwSt 19 %, bitte überweisen, Krankenkasse, Bonn, 05.04.2025")
+    assert erkennen.bon_datum("05.04.25", "am 05/04/25 14:22") == "05.04.2025"
+    assert erkennen.bon_datum("", "Summe 51,92 am 05.04.25") == "05.04.2025" and erkennen.bon_datum("", "05.04.25 06.04.25") == ""
+    assert erkennen.laden_pruefen("REWE Markt", "Markt 5") == ("REWE Markt", False)
+
+
+def test_bon_ausschneiden():
+    tisch = Image.new("RGB", (1000, 1400), "#555")
+    tisch.paste(Image.new("RGB", (400, 900), "#f4f2ec"), (300, 200))
+    b, h = erkennen.zuschneiden(tisch).size
+    assert 400 <= b <= 480 and 900 <= h <= 980
+    scan = Image.new("RGB", (1000, 1400), "white")
+    ImageDraw.Draw(scan).rectangle((100, 100, 400, 800), fill="black")
+    b, h = erkennen.zuschneiden(scan).size
+    assert 300 <= b <= 380 and 700 <= h <= 780
+    assert erkennen.zuschneiden(Image.new("RGB", (500, 500), "white")).size == (500, 500)
+
+
+def test_ocr_modell_fehlt(monkeypatch):
+    ki, anfragen = erkennen.Ki(), []
+
+    class Antwort:
+        status_code = 404
+
+    monkeypatch.setattr(ki.client, "post", lambda *a, **k: anfragen.append(k) or Antwort())
+    assert (ki.bon_abschreiben(b""), ki.bon_abschreiben(b""), ki.ocr_fehlt, len(anfragen)) == ("", "", True, 1)

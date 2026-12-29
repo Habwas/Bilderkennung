@@ -31,6 +31,13 @@ if errorlevel 1 (
     if errorlevel 1 goto :ende
 )
 echo [OK] KI-Modell vorhanden.
+ollama show glm-ocr >nul 2>&1
+if errorlevel 1 (
+    echo Das Modell glm-ocr fuer Kassenzettel wird geladen, etwa 3 GB ...
+    ollama pull glm-ocr
+)
+ollama show glm-ocr >nul 2>&1
+if errorlevel 1 (echo [HINWEIS] glm-ocr fehlt. Kassenzettel werden ohne es gelesen, etwas ungenauer.) else (echo [OK] Modell fuer Kassenzettel vorhanden.)
 echo.
 echo Fertig. Ab jetzt nur noch Steuerakte-Start.bat doppelklicken.
 :ende
