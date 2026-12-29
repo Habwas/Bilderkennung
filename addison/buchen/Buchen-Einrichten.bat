@@ -11,7 +11,8 @@ if not defined PY (
     echo          und dabei "Add python.exe to PATH" ankreuzen.
     goto :ende
 )
-if not exist ".venv\Scripts\pythonw.exe" %PY% -m venv .venv
+rem Von einem anderen Rechner mitkopiert laeuft .venv nicht, dann neu anlegen
+".venv\Scripts\python.exe" -c "import tkinter" >nul 2>&1 || %PY% -m venv --clear .venv
 echo Pakete werden geladen, das ist nur einmal noetig ...
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --quiet -r requirements.txt
 if errorlevel 1 (

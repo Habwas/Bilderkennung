@@ -21,7 +21,7 @@ import httpx
 import pypdfium2
 from PIL import Image, ImageOps
 
-from . import schrift
+from . import protokoll, schrift
 
 SEITEN = 6
 BILDKANTE = 1600
@@ -214,6 +214,7 @@ class Ki:
         self.client = client or httpx.Client(base_url=server_pruefen(server), timeout=httpx.Timeout(900, connect=5), trust_env=False)
 
     def _chat(self, nachrichten: list, laenge: int, schema: dict | None = None) -> str:
+        protokoll.schritt("KI fragen" + (", mit Bild" if "images" in nachrichten[0] else ""))
         daten = {"model": self.modell, "stream": False, "think": False, "messages": nachrichten,
                  "options": {"temperature": 0, "num_ctx": 12288, "num_predict": laenge}} | ({"format": schema} if schema else {})
         try:
@@ -295,7 +296,10 @@ def beleg_lesen(datei: Path, daten: bytes, ki: Ki, mandant: str) -> dict:
 
     beginn, versucht = time.monotonic(), False
     if ki.erkennung == "windows" or ki.erkennung != "ki" and windows_schneller():
+        protokoll.schritt(f"Windows liest {len(bilder)} Seiten")
         gelesen = schrift.lesen(bilder)
+        if gelesen is None:
+            protokoll.schritt("Die Texterkennung von Windows geht hier nicht")
         if gelesen is None and ki.erkennung == "windows":
             raise KiFehler("Die Texterkennung von Windows geht hier nicht. Bitte in den Einstellungen „automatisch“ oder „ki“ wählen.")
         if gelesen is not None:

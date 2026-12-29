@@ -19,6 +19,7 @@ param(
     [string]$Treiber = '',
     [string]$Variante = 'Extension',
     [Parameter(Mandatory = $true)][string]$Ziel,
+    [string]$Protokoll = '',  # hier schreibt jeder Schritt sofort eine Zeile
     [string]$Nachbau = ''  # nur für die Tests
 )
 $ErrorActionPreference = 'Stop'
@@ -36,6 +37,11 @@ $script:Lesen = 'Connect', 'Close', 'IsOpen', 'GetMandant', 'm_Name', 'AttachMan
 $script:Schreiben = 'StartImport'
 $script:Setzen = 'strImportDatei', 'str_ImportVariante', 'strTreiberName', 'b_AktSumme', 'b_DosFormat', 'b_KontenModus',
     'm_SichernUndLoeschen', 'DefaultBuchungsstapelName', 'str_BuchungsText', 'b_AnhaengenAnDefaultStapelname'
+
+function Write-Schritt([string]$Text) {
+    if (-not $Protokoll) { return }
+    try { [IO.File]::AppendAllText($Protokoll, "$(Get-Date -Format 'dd.MM.yyyy HH:mm:ss')    ADDISON: $Text`r`n", (New-Object Text.UTF8Encoding $false)) } catch { }
+}
 
 function Invoke-Com($Objekt, [string]$Befehl, [object[]]$Werte = @(), [switch]$Zurueck) {
     if ($script:Lesen -cnotcontains $Befehl -and -not ($Aktion -eq 'Buchen' -and $script:Schreiben -ccontains $Befehl)) { throw "Der Befehl $Befehl ist hier nicht erlaubt." }
@@ -72,10 +78,12 @@ function Write-Json($Daten) {
 }
 
 function Open-Jahr($bo, [datetime]$Am) {
+    Write-Schritt 'Mandant öffnen'
     $m = Invoke-Com $bo 'GetMandant' @($Mandant)
     if ($null -eq $m) { throw "ADDISON hat den Mandanten $Mandant nicht gefunden." }
     $p = New-Com 'Afibu.AddFibuProjectImp'
     [void](Invoke-Com $p 'AttachMandantenNr' @($Mandant))
+    Write-Schritt 'Wirtschaftsjahr öffnen'
     $wj = Invoke-Com $p 'SearchFibuWJ' @([int]$Am.Month, [int]$Am.Year)
     if ($null -eq $wj) { throw "Für $($Am.ToString('MM/yyyy')) gibt es bei diesem Mandanten kein Wirtschaftsjahr in der Finanzbuchhaltung." }
     $script:Halten += , @($m, $p)  # sonst räumt .NET das Projekt weg, während seine Konten noch gelesen werden
@@ -83,6 +91,7 @@ function Open-Jahr($bo, [datetime]$Am) {
 }
 
 function Read-Konten($wj, [string]$Sammlung, [string]$Art, [datetime]$Am) {
+    Write-Schritt "$($Sammlung.Substring(2)) lesen"
     $liste = Invoke-Com $wj $Sammlung
     $gesehen = @{}
     if ($null -eq $liste) { return }
@@ -102,6 +111,7 @@ function Read-Konten($wj, [string]$Sammlung, [string]$Art, [datetime]$Am) {
 }
 
 function Read-Steuer($wj) {
+    Write-Schritt 'Steuerschlüssel lesen'
     $c = Invoke-Com $wj 'CreateSteuerSlContainer'
     $gesehen = @{}
     if ($null -eq $c) { return }
@@ -117,6 +127,7 @@ function Read-Steuer($wj) {
 
 function Read-Blatt([string]$Konto, [datetime]$Beginn) {
     $b = New-Com 'Afibu.RwKontenblatt'
+    Write-Schritt 'Kontenblatt lesen'
     [void](Invoke-Com $b 'LoadBuchungen' @($Mandant, $Konto, $Beginn, 1, 15))
     for ($i = 0; $i -lt 3000 -and [int](Invoke-Com $b 'Seek' @([int]$i)) -eq 0; $i++) {
         if ([int](Invoke-Com $b 'm_IsABBuchung') -or [int](Invoke-Com $b 'IsStornoBuchung')) { continue }
@@ -159,10 +170,12 @@ function Start-Buchen {
     Set-Com $i 'str_ImportVariante' $Variante
     Set-Com $i 'strTreiberName' $Treiber
     Set-Com $i 'strImportDatei' $Datei
+    Write-Schritt 'Import beginnt'
     $e.gestartet = $true
     Write-Json $e  # bricht ADDISON ab, weiß das Programm trotzdem, dass der Import begonnen hatte
     $e.rueckgabe = "$(Invoke-Com $i 'StartImport' @($Mandant, $Datei))"
     $e.gebucht = [int](Invoke-Com $i 'AnzahlImportierteBuchungen')
+    Write-Schritt "Import beendet, $($e.gebucht) Buchungen"
     try { $e.abbruch = [int](Invoke-Com $i 'm_Abbruchposition') } catch { }
     try {
         $z = "$(Invoke-Com $i 'FirstErrorDescription' @('', 0) -Zurueck)"
@@ -232,8 +245,11 @@ try {
     $am = [datetime]::ParseExact($Tag, 'yyyy-MM-dd', $script:Kultur)
     if ($Mandant -le 0) { throw 'Bitte eine Mandantennummer angeben.' }
     if ($Aktion -eq 'Test') { [IO.File]::WriteAllText($Ziel, "Test der Buchhaltungsanbindung, ohne Namen, Nummern und Beträge`r`n`r`n", (New-Object Text.UTF8Encoding $true)) }
+    Write-Schritt "$Aktion, ADDISON Connect laden"
     $bo = New-Com 'Abasic.AddBOManager'
+    Write-Schritt 'Anmelden. Geht es hier nicht weiter, wartet ADDISON wohl auf eine Anmeldung.'
     [void](Invoke-Com $bo 'Connect')
+    Write-Schritt 'Angemeldet'
     $offen = [bool][int](Invoke-Com $bo 'IsOpen')
     if (-not $offen) { throw 'ADDISON hat die Verbindung nicht geöffnet. Ist ADDISON gestartet und angemeldet?' }
     if ($Aktion -eq 'Test') {
@@ -270,5 +286,6 @@ try {
     }
 }
 catch { [Console]::Error.WriteLine(($_.Exception.Message -replace '\s+', ' ')); $ende = 1 }
-finally { if ($offen) { try { [void](Invoke-Com $bo 'Close') } catch { } } }
+finally { if ($offen) { Write-Schritt 'Abmelden'; try { [void](Invoke-Com $bo 'Close') } catch { } } }
+Write-Schritt "Fertig, Rückgabe $ende"
 exit $ende

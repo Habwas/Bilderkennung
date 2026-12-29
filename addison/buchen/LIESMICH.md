@@ -43,6 +43,12 @@ Unter **Einstellungen** wählbar. PDFs mit Text und E-Rechnungen brauchen keine 
 
 Firma, Beträge und Konto ordnet in jedem Fall die KI zu. Womit ein Beleg gelesen wurde, steht unten beim Beleg.
 
+## Wenn etwas nicht geht
+
+Der Knopf **Protokoll** oben rechts öffnet `Protokoll.txt`. Dort steht jeder Schritt mit Uhrzeit und jeder Fehler. Hängt das Programm, zeigt die letzte Zeile, wo. Belegnamen und Firmen schreibt das Programm nicht hinein, Pfade und lange Nummern ersetzt es. Vor dem Weitergeben trotzdem kurz hineinsehen.
+
+Öffnet sich gar kein Fenster, zeigt `Buchen-Start.bat` den Grund.
+
 ## Der Importtreiber
 
 Unter **Einstellungen** steht zuerst kein Importtreiber. Ist der Testbetrieb aus, entsteht dann nur eine DATEV-Datei in `daten/<Mandant>/stapel`. Sie lässt sich in ADDISON von Hand einlesen: Rechnungswesen → weitere → Datenübernahme → Datev.

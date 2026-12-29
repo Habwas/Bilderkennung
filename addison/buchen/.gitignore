@@ -1,3 +1,6 @@
 daten/
+.venv/
+Protokoll*.txt
+Startfehler.txt
 einstellungen.ini
 Testergebnis*.txt

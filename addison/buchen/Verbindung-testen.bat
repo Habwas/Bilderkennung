@@ -12,7 +12,7 @@ echo %NR%| findstr /r "^[0-9][0-9]*$" >nul || (echo Bitte nur die Nummer eingebe
 set "TAG="
 set /p "TAG=Ein Tag im Wirtschaftsjahr, z. B. 2026-12-01: "
 echo %TAG%| findstr /r "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$" >nul || (echo Bitte so eingeben: 2026-12-01 & pause & exit /b 2)
-"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0fibu.ps1" -Aktion Test -Mandant %NR% -Tag %TAG% -Ziel "%~dp0Testergebnis-Buchen.txt"
+"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0fibu.ps1" -Aktion Test -Mandant %NR% -Tag %TAG% -Ziel "%~dp0Testergebnis-Buchen.txt" -Protokoll "%~dp0Protokoll.txt"
 echo.
 echo Bitte den Inhalt von Testergebnis-Buchen.txt schicken.
 pause

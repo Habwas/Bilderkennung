@@ -16,7 +16,7 @@ from PIL import Image
 
 HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER.parent))
-from buchen import ablage, ablauf, addison, datev, kontieren, lesen, schrift  # noqa: E402
+from buchen import ablage, ablauf, addison, datev, kontieren, lesen, protokoll, schrift  # noqa: E402
 
 PLAN = {"mandant": 10023, "name": "Tischlerei Mustermann GmbH", "beginn": "2026-01-01", "ende": "2026-12-31", "kontenrahmen": "3",
         "steuer": [{"nr": 9, "name": "VSt", "satz": "19.00", "art": ""}, {"nr": 3, "name": "USt", "satz": "19.00", "art": ""}],
@@ -27,6 +27,11 @@ PLAN = {"mandant": 10023, "name": "Tischlerei Mustermann GmbH", "beginn": "2026-
 BELEG = {"art": "eingangsrechnung", "aussteller": "Holz Müller", "empfaenger": "Tischlerei Mustermann", "nummer": "R-77", "datum": "2026-11-05", "brutto": "119.00",
          "steuer": [{"satz": "19", "netto": "100.00", "steuer": "19.00"}], "waehrung": "EUR", "inhalt": "Bretter", "text": "", "hinweise": []}
 HEUTE = date(2026, 12, 29)
+
+
+@pytest.fixture(autouse=True)
+def eigenes_protokoll(tmp_path, monkeypatch):
+    monkeypatch.setattr(protokoll, "DATEI", tmp_path / "Protokoll.txt")
 
 
 @pytest.fixture
@@ -280,11 +285,29 @@ def test_import_geht_nicht(mandant, treiber, stand, text):
         assert "Treiber falsch unbekannt" in "\n".join(bericht)
 
 
+def test_protokoll_ohne_namen(tmp_path):
+    try:
+        try:
+            raise FileNotFoundError(2, "fehlt", r"C:\Belege\Müller 2026.pdf")
+        except OSError as e:
+            raise ValueError("Mandant 10023 Rechnung „Müller“ HRESULT 0x80020006") from e
+    except ValueError as e:
+        protokoll.fehler("bei Beleg 1", e)
+    text = protokoll.DATEI.read_text("utf-8-sig")
+    assert "FEHLER bei Beleg 1: ValueError" in text and "ausgelöst durch FileNotFoundError" in text and "test_buchen.py:" in text and "0x80020006" in text
+    assert not re.search("Müller|10023|Belege", text)
+
+
 def test_unbekannter_mandant(mandant):
     with pytest.raises(addison.AddisonFehler, match="nicht gefunden"):
         addison.lesen(5, HEUTE)
     with pytest.raises(addison.AddisonFehler, match="kein Wirtschaftsjahr"):
         addison.lesen(10023, date(2020, 1, 1))
+    text = protokoll.DATEI.read_text("utf-8-sig")
+    assert "ADDISON: Angemeldet" in text and "Sachkonten lesen" in text and "Rückgabe 1" in text and not re.search("(?i)muster|10023", text)
+    leer = mandant.belege.parent / "leer"
+    leer.mkdir()
+    assert "keine Belege" in mandant.ordner_lesen(leer, None)[0]
 
 
 def test_bericht_ohne_namen(mandant, tmp_path):

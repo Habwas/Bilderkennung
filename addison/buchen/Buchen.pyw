@@ -3,15 +3,26 @@
 import ctypes
 import os
 import queue
+import sys
 import threading
-import tkinter as tk
+import time
 from datetime import date
 from pathlib import Path
-from tkinter import filedialog, font, messagebox, ttk
 
-from buchen import ablage, addison, kontieren
-from buchen.ablauf import Mandant
-from buchen.lesen import ARTEN, ERKENNUNG, Ki, tag, zahl
+from buchen import protokoll
+
+protokoll.start()
+try:
+    import tkinter as tk
+    from tkinter import filedialog, font, messagebox, ttk
+
+    from buchen import ablage, addison, kontieren
+    from buchen.ablauf import Mandant
+    from buchen.lesen import ARTEN, ERKENNUNG, Ki, tag, zahl
+except Exception as e:
+    protokoll.fehler("beim Start", e)
+    ctypes.windll.user32.MessageBoxW(0, f"Das Programm konnte nicht starten:\n{e}\n\nBitte Buchen-Einrichten.bat noch einmal starten. Näheres steht in Protokoll.txt.", "Belege buchen", 0x10)
+    sys.exit(1)
 
 FARBEN = {"bereit": "#d9f2d9", "ansehen": "#fff3c4", "Fehler": "#f8d0d0", "ungeklärt": "#f8d0d0", "gebucht": "#e8e8e8", "Datei erstellt": "#dce8f8"}
 SPALTEN = {"stand": ("Stand", 90), "datum": ("Datum", 80), "name": ("Firma", 200), "nummer": ("Belegnummer", 120), "brutto": ("Brutto", 80),
@@ -37,6 +48,7 @@ class Fenster(tk.Tk):
         self._bearbeiten()
         self._liste()  # zuletzt: Wird es eng, schrumpft die Liste und nicht das Bearbeiten
         self.after(100, self._post_lesen)
+        protokoll.schritt("Fenster offen")
 
     # --- Aufbau ---
 
@@ -64,6 +76,7 @@ class Fenster(tk.Tk):
         self.stopp = ttk.Button(r, text="Anhalten", command=self.halt.set, state="disabled")
         self.stopp.pack(side="left", padx=4)
         ttk.Button(r, text="Einstellungen", command=self.einstellen).pack(side="right")
+        ttk.Button(r, text="Protokoll", command=self.protokoll_oeffnen).pack(side="right", padx=4)
         self.betrieb = tk.Label(self, anchor="w", padx=10, pady=4)
         self.betrieb.pack(fill="x", padx=8, pady=(0, 6))
 
@@ -129,10 +142,27 @@ class Fenster(tk.Tk):
 
     # --- Arbeit im Hintergrund ---
 
+    def report_callback_exception(self, art, wert, spur):
+        protokoll.fehler("im Fenster", wert)
+        messagebox.showerror("Fehler", f"Im Programm ist ein Fehler aufgetreten:\n{wert or art.__name__}\n\nNäheres steht im Protokoll.")
+
+    def protokoll_oeffnen(self):
+        os.startfile(protokoll.DATEI)
+
+    def _bereit(self) -> bool:
+        """Sagt, warum gerade nichts geht, statt still nichts zu tun."""
+        if self.arbeitet:
+            messagebox.showinfo("Bitte warten", "Es läuft noch etwas. Was, steht unten im Fenster.")
+        elif not self.mandant:
+            messagebox.showinfo("Mandant", "Bitte zuerst oben eine Mandantennummer eingeben und auf „Öffnen“ klicken.")
+        else:
+            return True
+        return False
+
     def _los(self, tun, fertig):
         if self.arbeitet:
             return
-        self.arbeitet = True
+        self.arbeitet, self.seit, self.schritt = True, time.monotonic(), "Arbeitet ..."
         self.halt.clear()
         self._knoepfe()
 
@@ -140,6 +170,7 @@ class Fenster(tk.Tk):
             try:
                 self.post.put(("fertig", fertig, tun(lambda t: self.post.put(("status", t)))))
             except Exception as e:
+                protokoll.fehler("bei der Arbeit", e)
                 self.post.put(("fehler", str(e) or type(e).__name__))
         threading.Thread(target=lauf, daemon=True).start()
 
@@ -153,19 +184,24 @@ class Fenster(tk.Tk):
             while True:
                 art, *rest = self.post.get_nowait()
                 if art == "status":
-                    self.status.set(rest[0])
+                    self.schritt, self.seit = rest[0], time.monotonic()
                     continue
                 self.arbeitet = False
                 self._knoepfe()
                 if art == "fehler":
                     self.status.set("Es hat nicht geklappt.")
                     self.zeigen()
-                    messagebox.showerror("Fehler", rest[0])
+                    messagebox.showerror("Fehler", f"{rest[0]}\n\nNäheres steht im Protokoll (Knopf oben rechts).")
                 else:
                     rest[0](rest[1])
         except queue.Empty:
             pass
-        self.after(100, self._post_lesen)
+        finally:
+            self.after(100, self._post_lesen)  # auch nach einem Fehler weitermachen
+        if self.arbeitet:
+            sekunden = int(time.monotonic() - self.seit)
+            self.status.set(f"{self.schritt}  ({sekunden} s)" + ("  Fragt ADDISON vielleicht nach der Anmeldung? Das Fenster kann verdeckt sein."
+                            if sekunden >= 30 and "ADDISON" in self.schritt else ""))
 
     def schliessen(self):
         if self.arbeitet and not messagebox.askyesno("Beenden", "Es läuft noch etwas. Trotzdem beenden?\nWährend des Buchens bitte warten."):
@@ -208,7 +244,7 @@ class Fenster(tk.Tk):
         return True
 
     def lesen(self):
-        if not self.mandant or not self._barkonto():
+        if not self._bereit() or not self._barkonto():
             return
         ordner = filedialog.askdirectory(title="Ordner mit den Belegen dieses Mandanten")
         if not ordner:
@@ -217,13 +253,13 @@ class Fenster(tk.Tk):
 
         def fertig(probleme):
             self.zeigen()
-            self.status.set("Belege gelesen. Gelbe und rote Zeilen bitte ansehen.")
+            self.status.set(f"{getattr(m, 'neu', 0)} neue Belege gelesen. Gelbe und rote Zeilen bitte ansehen.")
             if probleme:
                 messagebox.showwarning("Nicht alles ging", "\n".join(probleme[:25]))
         self._los(lambda melden: m.ordner_lesen(Path(ordner), Ki(einst["server"], einst["modell"], erkennung=einst["texterkennung"]), melden, lambda: not self.halt.is_set()), fertig)
 
     def buchen(self):
-        if not self.mandant:
+        if not self._bereit():
             return
         m = self.mandant
         bereit = [v for v in m.liste if m.ampel(v) == "bereit"]
@@ -312,7 +348,10 @@ class Fenster(tk.Tk):
 
     def uebernehmen(self):
         v, m = self.v, self.mandant
-        if not v or self.arbeitet:
+        if not self._bereit():
+            return
+        if not v:
+            messagebox.showinfo("Beleg", "Bitte zuerst oben einen Beleg anklicken.")
             return
         if v["stand"] != "offen":
             messagebox.showinfo("Beleg", "Dieser Beleg ist schon verarbeitet. Zum Ändern erst „Wieder öffnen“.")
@@ -396,4 +435,9 @@ if __name__ == "__main__":
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # sonst ist die Schrift bei vergrößerter Anzeige unscharf
     except (AttributeError, OSError):
         pass
-    Fenster().mainloop()
+    try:
+        Fenster().mainloop()
+        protokoll.schritt("Beendet")
+    except Exception as e:
+        protokoll.fehler("Programm abgestürzt", e)
+        ctypes.windll.user32.MessageBoxW(0, f"Das Programm ist abgestürzt:\n{e}\n\nNäheres steht in Protokoll.txt.", "Belege buchen", 0x10)

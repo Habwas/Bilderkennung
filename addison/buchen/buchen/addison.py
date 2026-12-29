@@ -9,6 +9,8 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
+from . import protokoll
+
 SKRIPT = Path(__file__).resolve().parent.parent / "fibu.ps1"
 NACHBAU = ""  # nur für die Tests
 
@@ -29,7 +31,7 @@ def _powershell() -> str:
 def _lauf(aktion: str, *mehr: str, zeit: int = 900) -> dict:
     with tempfile.TemporaryDirectory() as ordner:
         ziel = Path(ordner) / "antwort.json"
-        befehl = [_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SKRIPT), "-Aktion", aktion, "-Ziel", str(ziel), *mehr]
+        befehl = [_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SKRIPT), "-Aktion", aktion, "-Ziel", str(ziel), "-Protokoll", str(protokoll.DATEI), *mehr]
         if NACHBAU:
             befehl += ["-Nachbau", NACHBAU]
         fehler = ""

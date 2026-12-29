@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
 
-from . import addison, datev, kontieren
+from . import addison, datev, kontieren, protokoll
 from .ablage import Ablage, nur_test
 from .lesen import ENDUNGEN, Ki, beleg_lesen, tag
 
@@ -35,9 +35,13 @@ class Mandant:
         """Neue Belege lesen und kontieren. Gibt zurück, was nicht ging."""
         probleme, neu = [], []
         dateien = sorted(d for d in ordner.iterdir() if d.is_file() and d.suffix.lower() in ENDUNGEN)
+        protokoll.schritt(f"{len(dateien)} Belege im Ordner")
+        if not dateien:
+            return [f"In diesem Ordner liegen keine Belege. Gelesen werden {', '.join(sorted(ENDUNGEN))}, Unterordner nicht."]
         for i, d in enumerate(dateien, 1):
             if not weiter():
                 break
+            protokoll.schritt(f"Beleg {i} von {len(dateien)}, {d.suffix.lower()}")
             melden(f"Lese {i} von {len(dateien)}: {d.name}")
             try:
                 daten = d.read_bytes()
@@ -47,6 +51,7 @@ class Mandant:
                     continue
                 v = kontieren.vorschlag(beleg_lesen(d, daten, ki, self.plan.daten["name"]), self.plan, self.ablage.gelernt, self.ablage.barkonto)
             except Exception as e:  # ein kaputter Beleg darf die anderen nicht aufhalten
+                protokoll.fehler(f"bei Beleg {i}", e)
                 probleme.append(f"{d.name}: {e or type(e).__name__}")
                 continue
             v |= {"datei": str(d), "kennung": kennung}
@@ -61,8 +66,11 @@ class Mandant:
                 try:
                     kontieren.konten_eintragen(v, self.plan, self.verlauf, self.ablage.gelernt, ki.konto)
                 except Exception as e:
+                    protokoll.fehler("beim Wählen der Konten", e)
                     probleme.append(f"{Path(v['datei']).name}: {e or type(e).__name__}")
             self.ablage.speichern()
+        protokoll.schritt(f"{len(neu)} neu gelesen, {len(probleme)} Probleme")
+        self.neu = len(neu)
         return probleme
 
     def pruefen(self, v: dict) -> tuple[list[str], list[str]]:
