@@ -15,6 +15,10 @@ Das Fenster zeigt am Ende die echten Namen, damit man sie vergleichen kann. Davo
 
 Dauert ein Schritt mehrere Minuten, das Fenster schließen: Der letzte Schritt steht trotzdem in der Datei.
 
+## Neue Eingänge
+
+`Neue-Eingaenge.bat` geht alle Mandanten durch und schreibt die Nummern derer mit unbearbeiteten Eingängen aus ADDISON Direkt in `Neue-Eingaenge.txt`, getrennt nach Art. Nichts wird als bearbeitet markiert. `Testergebnis-Eingaenge.txt` enthält denselben Lauf ohne Namen und Nummern, zum Weitergeben.
+
 ## Aus einem anderen Programm
 
     %SystemRoot%\SysWOW64\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File addison.ps1 -Mandant 10023

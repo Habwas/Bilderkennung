@@ -6,25 +6,31 @@ Verbindung zu ADDISON über "ADDISON Connect". Liest nur, ändert nichts in ADDI
   -Mandant 10023 -Voll    zweiter Test, hängt an Testergebnis.txt an: Kinder und Konten über ADDISONs eigenen Baustein
                           rconnect.dll. Der ist nicht für Fremde beschrieben, kennt aber mehr als ADDISON Connect.
 
+  -Eingaenge              listet die Mandanten mit unbearbeiteten Eingängen aus ADDISON Direkt in Neue-Eingaenge.txt auf.
+                          Markiert nichts als bearbeitet und speichert keine Datei daraus.
+
 Muss in der 32-Bit-PowerShell laufen; Test-starten.bat sorgt dafür.
 #>
 param(
     [int]$Mandant = 0,
     [switch]$Test,
     [switch]$Voll,
+    [switch]$Eingaenge,
+    [string]$Liste = (Join-Path $PSScriptRoot 'Neue-Eingaenge.txt'),
     [string]$Ziel = (Join-Path $PSScriptRoot 'Testergebnis.txt'),
     [string]$Nachbau = '',  # nur für die Tests: Skriptdatei, die ADDISON nachahmt
     [string]$Zmis = ''      # Programmordner von ADDISON; ohne Angabe aus der Registry
 )
 $ErrorActionPreference = 'Stop'
-if ($Voll) { $Test = $true }
+if ($Voll -or $Eingaenge) { $Test = $true }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 
 # Die einzigen Befehle, die dieses Programm an ADDISON schickt. Alle lesen nur, außer Connect/Close (An- und Abmelden).
 $script:Erlaubt = 'Connect', 'Close', 'IsOpen', 'GetMandant', 'GetMandanten', 'Count',
     'm_Name', 'm_Name1', 'm_Name2', 'm_Name3', 'm_Name4', 'm_Anrede', 'm_AnredeEheleute', 'm_IsAktiv', 'IsTypPrivat', 'IsTypFirma',
     'm_pPrivatMandant', 'm_pFirmenMandant', 'm_pEhegatte', 'm_pKinder', 'FirstKind', 'NextKind', 'KindVorname', 'KindFamilienname',
-    'BankverbindungenCount', 'Bankverbindung', 'Bankbezeichnung', 'IBAN', 'Kontonummer', 'Zweck', 'GetNextLine'
+    'BankverbindungenCount', 'Bankverbindung', 'Bankbezeichnung', 'IBAN', 'Kontonummer', 'Zweck', 'GetNextLine',
+    'Item', 'm_MandantenNr'
 
 function Invoke-Addison($Objekt, [string]$Befehl, [object[]]$Werte = @()) {
     if ($script:Erlaubt -cnotcontains $Befehl) { throw "Der Befehl $Befehl ist hier nicht erlaubt." }
@@ -69,13 +75,13 @@ function Write-Ergebnis([string]$Zeile) {
     Write-Host $Zeile
 }
 
-function Step([string]$Name, [scriptblock]$Tun, [switch]$Klar) {
+function Step([string]$Name, [scriptblock]$Tun, [switch]$Klar, [switch]$Zahl) {
     if (-not $Test) { try { return , (& $Tun) } catch { return $null } }
     [IO.File]::AppendAllText($Ziel, "$Name ... ", (New-Object Text.UTF8Encoding $true))
     $uhr = [Diagnostics.Stopwatch]::StartNew()
     try {
         $w = & $Tun
-        $wie = if ($null -eq $w) { 'nichts' } elseif ([Runtime.InteropServices.Marshal]::IsComObject($w)) { 'Objekt' }
+        $wie = if ($null -eq $w) { 'nichts' } elseif ($Zahl) { "$(@($w).Count) Stück" } elseif ([Runtime.InteropServices.Marshal]::IsComObject($w)) { 'Objekt' }
                elseif ($Klar) { "$w" } else { Hide-Text "$w" }
         Write-Ergebnis "OK  $wie  [$($uhr.ElapsedMilliseconds) ms]"
         return , $w
@@ -83,7 +89,7 @@ function Step([string]$Name, [scriptblock]$Tun, [switch]$Klar) {
         # Der eigentliche Grund steckt oft in mehreren Hüllen
         $x = $_.Exception; while ($x.InnerException) { $x = $x.InnerException }
         Write-Ergebnis ('FEHLER 0x{0:X8} {1}: {2}  [{3} ms]' -f $x.HResult, $x.GetType().Name, (Hide-Meldung $x.Message), $uhr.ElapsedMilliseconds)
-        if ($Voll -and $x.StackTrace) { Write-Ergebnis "    bei $(Hide-Meldung ((($x.StackTrace -split "`n") | Select-Object -First 3) -join ' | '))" }
+        if (($Voll -or $Eingaenge) -and $x.StackTrace) { Write-Ergebnis "    bei $(Hide-Meldung ((($x.StackTrace -split "`n") | Select-Object -First 3) -join ' | '))" }
         return $null
     }
 }
@@ -207,8 +213,8 @@ function Show-Konten($Liste, [string]$Wer) {
     Write-Ergebnis "$Wer Konten gesamt: $i"
 }
 
-function Test-Rconnect([int]$Nr) {
-    if (-not (Step 'rconnect laden' { Import-Rconnect } -Klar)) { return $false }
+function Connect-Rconnect {
+    if (-not (Step 'rconnect laden' { Import-Rconnect } -Klar)) { return $null }
     Step 'Verbindungsart' { Select-Rconnect } -Klar | Out-Null
     $lib = Step 'ConnectToLibrary' { Open-Rconnect }
     $offen = $null -ne $lib -and (Step 'IsOpen' { $lib.IsOpen() }.GetNewClosure() -Klar)
@@ -216,19 +222,114 @@ function Test-Rconnect([int]$Nr) {
     if (-not $offen) {
         Write-Ergebnis 'Noch einmal, vorher über ADDISON Connect angemeldet:'
         $bo = Step 'Connect' { Connect-Addison }
-        if ($null -eq $bo -or -not (Step 'IsOpen' { Invoke-Addison $bo 'IsOpen' }.GetNewClosure() -Klar)) { return $false }
+        if ($null -eq $bo -or -not (Step 'IsOpen' { Invoke-Addison $bo 'IsOpen' }.GetNewClosure() -Klar)) { return $null }
         $lib = Step 'ConnectToLibrary mit bestehender Anmeldung' { Open-Rconnect -Bestehend }
         $offen = $null -ne $lib -and (Step 'IsOpen' { $lib.IsOpen() }.GetNewClosure() -Klar)
         if (-not $offen) {
             $lib = Step 'ConnectToLibrary' { Open-Rconnect }
             $offen = $null -ne $lib -and (Step 'IsOpen' { $lib.IsOpen() }.GetNewClosure() -Klar)
         }
-        if (-not $offen) { Step 'Close' { Invoke-Addison $bo 'Close' }.GetNewClosure() | Out-Null; return $false }
+        if (-not $offen) { Step 'Close' { Invoke-Addison $bo 'Close' }.GetNewClosure() | Out-Null; return $null }
     }
+    return @{ lib = $lib; bo = $bo }
+}
+
+function Close-Rconnect($Verbindung) {
+    $lib = $Verbindung.lib; $bo = $Verbindung.bo
+    if ($null -eq $bo) { Step 'Close' { $lib.Close() }.GetNewClosure() -Klar | Out-Null }
+    else { Step 'Close' { Invoke-Addison $bo 'Close' }.GetNewClosure() | Out-Null }
+}
+
+function Get-Nummern($lib) {
+    # Alle Mandantennummern; kann rconnect sie nicht aufzählen, dann über ADDISON Connect
+    $nummern = Step 'Mandanten über rconnect' {
+        $alle = $lib.GetMandanten($false)
+        if ($alle -isnot [Collections.IEnumerable]) { throw 'Die Mandanten lassen sich hier nicht aufzählen.' }
+        , @(foreach ($m in $alle) { [int64](Get-Feld 'IMandant' $m 'MandantNr') })
+    }.GetNewClosure() -Zahl
+    if ($null -eq $nummern -or -not @($nummern).Count) {
+        $nummern = Step 'Mandanten über ADDISON Connect' {
+            $b = Connect-Addison
+            $alle = Invoke-Addison $b 'GetMandanten'
+            $anzahl = [int](Invoke-Addison $alle 'Count')
+            , @(foreach ($i in 0..$anzahl) {  # ob ab 0 oder ab 1 gezählt wird, ist nicht beschrieben
+                try { $m = Invoke-Addison $alle 'Item' @([int]$i) } catch { continue }
+                if ($null -eq $m) { continue }
+                if ([Runtime.InteropServices.Marshal]::IsComObject($m)) { [int64](Invoke-Addison $m 'm_MandantenNr') } else { [int64]$m }
+            })
+        } -Zahl
+    }
+    return , @($nummern | Where-Object { $_ -gt 0 } | Sort-Object -Unique)
+}
+
+function Read-Eingaenge {
+    $v = Connect-Rconnect
+    if ($null -eq $v) { return $false }
+    $lib = $v.lib
     try {
-        $m = Step 'GetMandant' { $lib.GetMandant([uint32]$Nr, $false) }.GetNewClosure() -Klar
+        $nummern = Get-Nummern $lib
+        if (-not $nummern.Count) { return $false }
+        $post = Step 'GetPortalNachrichtenVerwaltung' { , $lib.GetPortalNachrichtenVerwaltung() }.GetNewClosure() -Klar
+        if ($null -eq $post) { return $false }
+        $funde = New-Object Collections.ArrayList; $gesehen = @{}; $fehler = @{}; $erledigt = 0; $beispiel = @{}
+        $uhr = [Diagnostics.Stopwatch]::StartNew(); $i = 0
+        foreach ($nummer in $nummern) {
+            $i++
+            if ($i % 100 -eq 0) { Write-Host "  $i von $($nummern.Count) Mandanten, $($funde.Count) offene Eingänge ..." }
+            foreach ($kanzlei in $false, $true) {
+                try { $nachrichten = $post.GetPortalNachrichten([uint32]$nummer, $kanzlei) }
+                catch {
+                    $x = $_.Exception; while ($x.InnerException) { $x = $x.InnerException }
+                    $fehler["Kanzlei=$kanzlei $($x.GetType().Name): $((Hide-Meldung $x.Message) -replace "(?<!\d)$nummer(?!\d)", '<Nummer>')"]++
+                    continue
+                }
+                foreach ($n in $nachrichten) {
+                    try {
+                        $kennung = "$(Get-Feld 'IPortalNachrichtDaten' $n 'Id')$(Get-Feld 'IPortalNachrichtDaten' $n 'Referenz')"
+                        if ($kennung) { if ($gesehen.ContainsKey($kennung)) { continue }; $gesehen[$kennung] = 1 }
+                        if (Get-Feld 'IPortalNachricht' $n 'IsVerarbeitet') { $erledigt++; continue }
+                        $art = "$(Get-Feld 'IPortalNachrichtDaten' $n 'Typ')"
+                        [void]$funde.Add([pscustomobject]@{ nummer = $nummer; art = $art; wann = [datetime](Get-Feld 'IPortalNachricht' $n 'Empfangen') })
+                        if (-not $beispiel.ContainsKey($art)) {
+                            $beispiel[$art] = "Beschreibung $(Hide-Text (Get-Feld 'IPortalNachricht' $n 'Beschreibung')), Notiz $(Hide-Text (Get-Feld 'IPortalNachrichtDaten' $n 'Notiz')), Sachgebiet $(Get-Feld 'IPortalNachrichtDaten' $n 'Sachgebiet')"
+                        }
+                    } catch {
+                        $x = $_.Exception; while ($x.InnerException) { $x = $x.InnerException }
+                        $fehler["Nachricht $($x.GetType().Name): $((Hide-Meldung $x.Message) -replace "(?<!\d)$nummer(?!\d)", '<Nummer>')"]++
+                    }
+                }
+            }
+        }
+        Write-Ergebnis "Durchsucht: $i Mandanten in $([int]$uhr.Elapsed.TotalSeconds) s; offen: $($funde.Count), schon bearbeitet: $erledigt"
+        foreach ($f in $fehler.Keys) { Write-Ergebnis "FEHLER $($fehler[$f]) mal: $f" }
+        $arten = @($funde | Group-Object art | Sort-Object Count -Descending)
+        foreach ($g in $arten) { Write-Ergebnis "Art `"$($g.Name)`": $($g.Count) Eingänge, Beispiel: $($beispiel[$g.Name])" }
+
+        $zeilen = @("Unbearbeitete Eingänge aus ADDISON Direkt, Stand $(Get-Date -Format 'dd.MM.yyyy HH:mm')", '')
+        if ($fehler.Count) { $zeilen += 'ACHTUNG: Nicht alles war lesbar, die Liste kann unvollständig sein.', '' }
+        $je = @($funde | Group-Object nummer | Sort-Object { [int64]$_.Name })
+        $zeilen += "Mandanten mit offenen Eingängen: $($je.Count)"
+        $zeilen += ($je | ForEach-Object { $_.Name }) -join ', '
+        foreach ($g in $arten) {
+            $zeilen += '', "--- $(if ($g.Name) { $g.Name } else { 'ohne Art' }) ($($g.Count)) ---"
+            foreach ($h in @($g.Group | Group-Object nummer | Sort-Object { [int64]$_.Name })) {
+                $neu = ($h.Group | Measure-Object wann -Maximum).Maximum
+                $zeilen += "$($h.Name): $($h.Count), neuester vom $($neu.ToString('dd.MM.yyyy'))"
+            }
+        }
+        [IO.File]::WriteAllText($Liste, ($zeilen -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding $true))
+        return $fehler.Count -eq 0
+    } finally { Close-Rconnect $v }
+}
+
+function Test-Rconnect([int]$Nr) {
+    $v = Connect-Rconnect
+    if ($null -eq $v) { return $false }
+    $lib = $v.lib
+    try {
+        $m = Step 'GetMandant' { , $lib.GetMandant([uint32]$Nr, $false) }.GetNewClosure() -Klar
         if ($null -eq $m) { return $false }
-        $d = Step 'GetMandantenInterface' { $m.GetMandantenInterface([Nullable[DateTime]](Get-Date)) }.GetNewClosure() -Klar
+        $d = Step 'GetMandantenInterface' { , $m.GetMandantenInterface([Nullable[DateTime]](Get-Date)) }.GetNewClosure() -Klar
         if ($null -eq $d) { return $false }
         $i = 0
         $kinder = Step 'GetKinder' { , $d.GetKinder() }.GetNewClosure() -Klar
@@ -247,17 +348,23 @@ function Test-Rconnect([int]$Nr) {
         $eheg = Step 'Ehegatte' { $d.GetKontaktInterface($art) }.GetNewClosure() -Klar
         if ($null -ne $eheg) { Show-Konten (Step '  Bankverbindungen' { Get-Feld 'IKontakt' $eheg 'Bankverbindungen' }.GetNewClosure() -Klar) 'Ehegatte' }
         return $true
-    } finally {
-        if ($null -eq $bo) { Step 'Close' { $lib.Close() }.GetNewClosure() -Klar | Out-Null }
-        else { Step 'Close' { Invoke-Addison $bo 'Close' }.GetNewClosure() | Out-Null }
-    }
+    } finally { Close-Rconnect $v }
 }
 
 if ([IntPtr]::Size -ne 4 -and -not $Nachbau) {
     [Console]::Error.WriteLine('Bitte Test-starten.bat benutzen: ADDISON Connect braucht die 32-Bit-PowerShell.'); exit 2
 }
-if ($Mandant -le 0) { [Console]::Error.WriteLine('Bitte eine Mandantennummer angeben.'); exit 2 }
+if ($Mandant -le 0 -and -not $Eingaenge) { [Console]::Error.WriteLine('Bitte eine Mandantennummer angeben.'); exit 2 }
 
+if ($Eingaenge) {
+    [IO.File]::WriteAllText($Ziel, "Eingänge aus ADDISON Direkt, Bericht ohne Namen und Mandantennummern`r`n`r`n", (New-Object Text.UTF8Encoding $true))
+    if (Test-Path $Liste) { Remove-Item $Liste }  # sonst sieht eine alte Liste wie eine neue aus
+    Write-Host 'Falls ADDISON nach der Anmeldung fragt, bitte dort anmelden. Das Fenster kann verdeckt sein.' -ForegroundColor Yellow
+    $gut = Read-Eingaenge
+    Write-Ergebnis $(if ($gut) { 'FERTIG: Eingänge gelesen.' } else { 'FERTIG: Es hat nicht oder nicht vollständig geklappt.' })
+    if (Test-Path $Liste) { Write-Host "`nNur hier und in Neue-Eingaenge.txt:`n" -ForegroundColor Cyan; Write-Host ([IO.File]::ReadAllText($Liste)) }
+    exit $(if ($gut) { 0 } else { 1 })
+}
 if ($Voll) {
     Write-Ergebnis "`r`nZweiter Test: rconnect (W1, W2 ... zählen hier neu)"
     $gut = Test-Rconnect $Mandant

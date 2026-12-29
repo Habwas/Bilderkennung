@@ -11,14 +11,38 @@ namespace RConnect.Definitions {
     public interface IKontakt { string Name { get; set; } string Name2 { get; set; } IKontaktPerson PersonDaten { get; } List<Bankverbindung> Bankverbindungen { get; } }
     public interface IKind { IKontakt Kontakt { get; set; } }
     public interface IMandantenDaten { List<IKind> GetKinder(); IKontakt GetKontaktInterface(Enums.KontaktType t); List<Bankverbindung> Bankverbindungen { get; } }
-    public interface IMandant { IMandantenDaten GetMandantenInterface(DateTime? d); }
-    public interface IBOLibrary { bool IsOpen(); bool Close(); IMandant GetMandant(uint nr, bool kanzlei); IMandant GetMandant(uint nr, MandantLoadContext c); }
+    public interface IMandant { uint MandantNr { get; } IMandantenDaten GetMandantenInterface(DateTime? d); }
+    public interface IBOLibrary { bool IsOpen(); bool Close(); IMandant GetMandant(uint nr, bool kanzlei); IMandant GetMandant(uint nr, MandantLoadContext c); IMandanten GetMandanten(bool k); IPortalNachrichtenVerwaltung GetPortalNachrichtenVerwaltung(); }
+    public interface IMandanten : IEnumerable<IMandant> { uint Count { get; } }
+    public interface IPortalNachricht { void Update(bool v); string Beschreibung { get; } DateTime Empfangen { get; } bool IsVerarbeitet { get; } string Datei { get; } }
+    public interface IPortalNachrichtDaten : IPortalNachricht { string Typ { get; } string Notiz { get; } string Referenz { get; } Guid? Id { get; } string Sachgebiet { get; } }
+    public interface IPortalNachrichtenVerwaltung { List<IPortalNachrichtDaten> GetPortalNachrichten(uint nr, bool k); List<IPortalNachrichtDaten> GetPortalNachrichten(uint nr, bool k, string typ); }
+    class Alle : List<IMandant>, IMandanten { uint IMandanten.Count { get { return 3; } } }
+    class M : IMandant { public uint MandantNr { get; set; } public IMandantenDaten GetMandantenInterface(DateTime? d) { return null; } }
+    class N : IPortalNachrichtDaten {
+        public string Typ { get; set; } public string Notiz { get { return "Beleg Mustermann.pdf"; } } public string Referenz { get; set; } public Guid? Id { get { return null; } }
+        public string Sachgebiet { get { return "Portal"; } } public string Beschreibung { get { return "Erika Mustermann"; } } public DateTime Empfangen { get; set; }
+        public bool IsVerarbeitet { get; set; } public string Datei { get { throw new Exception("nicht anfassen"); } } public void Update(bool v) { throw new Exception("nicht anfassen"); }
+    }
+    class Post : IPortalNachrichtenVerwaltung {
+        public List<IPortalNachrichtDaten> GetPortalNachrichten(uint nr, bool k, string typ) { throw new Exception(); }
+        public List<IPortalNachrichtDaten> GetPortalNachrichten(uint nr, bool k) {
+            var l = new List<IPortalNachrichtDaten>();
+            if (nr == 10044 && Environment.GetEnvironmentVariable("KAPUTT") != null) throw new Exception("Mandant 10044 gesperrt");
+            if (nr == 10023) { l.Add(new N { Typ = "Documents", Referenz = "a", Empfangen = new DateTime(2026, 12, 27) }); l.Add(new N { Typ = "Documents", Referenz = "b", Empfangen = new DateTime(2026, 12, 28) }); l.Add(new N { Typ = "Documents", Referenz = "c", IsVerarbeitet = true }); }
+            if (nr == 10044) l.Add(new N { Typ = "Payroll", Referenz = "d", Empfangen = new DateTime(2026, 11, 1) });
+            return l;
+        }
+    }
     class Mensch : IKontakt, IKontaktPerson, IKind {
         public string Name { get; set; } public string Name2 { get; set; } public string Vorname { get; set; }
         public IKontaktPerson PersonDaten { get { return this; } } public IKontakt Kontakt { get { return this; } set { } }
         public List<Bankverbindung> Bankverbindungen { get { return new List<Bankverbindung> { Lib.Bank("DKB") }; } }
     }
     class Lib : IBOLibrary, IMandant, IMandantenDaten {
+        public uint MandantNr { get { return 10023; } }
+        public IMandanten GetMandanten(bool k) { var a = new Alle(); foreach (uint n in new uint[] { 10044, 10023, 10050 }) a.Add(new M { MandantNr = n }); return a; }
+        public IPortalNachrichtenVerwaltung GetPortalNachrichtenVerwaltung() { return new Post(); }
         internal static Bankverbindung Bank(string n) { return new Bankverbindung { Bankbezeichnung = n, IBAN = "DE12345678901234567890", Kontoinhaber = Enums.Kontoinhaber.Beide }; }
         public bool IsOpen() { return true; } public bool Close() { return true; }
         public IMandant GetMandant(uint nr, bool k) { return this; } public IMandant GetMandant(uint nr, MandantLoadContext c) { return this; }
