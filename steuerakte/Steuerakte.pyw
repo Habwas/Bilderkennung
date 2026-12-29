@@ -17,7 +17,7 @@ import ttkbootstrap as ttk
 
 from steuerakte import ablage, anmeldung, bericht, erkennen, gelernt, kategorien, mandant, zeit
 
-SPALTEN = {"original": ("Original", 200), "name": ("Neuer Name", 300), "bereich": ("Bereich", 330), "hinweise": ("Bitte prüfen", 300)}
+SPALTEN = {"original": ("Original", 200), "name": ("Neuer Name", 270), "bereich": ("Bereich", 280), "hinweise": ("Bitte prüfen", 420)}
 
 
 def lesbar(k: kategorien.Kategorie) -> str:
@@ -48,6 +48,11 @@ FRAGEN = {
 class Fenster(ttk.Window):
     def __init__(self):
         super().__init__(title="Steuerakte sortieren", themename="flatly", size=(1200, 680), minsize=(850, 450))
+        # Bei 125 oder 150 % Windows-Skalierung ist die Schrift größer, dann müssen es Fenster und Spalten auch sein
+        breit, hoch = self.winfo_screenwidth(), self.winfo_screenheight()
+        faktor = max(1.0, min(self.winfo_fpixels("1i") / 96, breit * 0.95 / 1200))
+        b, h = int(1200 * faktor), int(min(680 * faktor, max(450, hoch * 0.85)))
+        self.geometry(f"{b}x{h}+{max(0, (breit - b) // 2)}+{max(0, (hoch - h) // 3)}")
         self.post: queue.Queue = queue.Queue()
         self.personen: dict[str, str] = {}  # gelesener Name -> "" oder "ehegatte", nur für diese Liste
         self.abgeleitet = ""  # Ehegatte aus den Lohnbescheinigungen, nur für diese Liste und nie gespeichert
@@ -109,7 +114,7 @@ class Fenster(ttk.Window):
         self.liste = ttk.Treeview(mitte, columns=list(SPALTEN), show="headings", selectmode="extended")
         for s, (titel, breite) in SPALTEN.items():
             self.liste.heading(s, text=titel)
-            self.liste.column(s, width=breite)
+            self.liste.column(s, width=int(breite * faktor))
         rolle = ttk.Scrollbar(mitte, command=self.liste.yview)
         self.liste.configure(yscrollcommand=rolle.set)
         rolle.pack(side="right", fill="y")

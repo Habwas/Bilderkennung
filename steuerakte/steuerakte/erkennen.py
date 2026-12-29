@@ -33,7 +33,7 @@ MAX_TEXT = 7000
 EXCEL = {".xls", ".xlsx", ".xlsm", ".xlsb", ".xlt", ".xltx", ".ods", ".csv"}
 # Weitere Dateien, die keine Belege zum Lesen sind. Feste Liste, denn „Rechnung 23.04.05“ und „Fa.Meier“ haben keine Endung.
 ANDERE = {".db", ".doc", ".docx", ".odt", ".rtf", ".txt", ".ppt", ".pptx", ".msg", ".eml", ".xml", ".json", ".htm", ".html", ".zip", ".rar", ".7z", ".ini", ".lnk", ".mp4", ".mov"}
-BLEIBT = "Bleibt liegen"  # graue Zeile, kein Fehler
+BLEIBT = "Bleibt liegen, da das Dateiformat nicht gelesen werden kann"  # graue Zeile, kein Fehler
 ENDUNGEN = {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic"}
 
 _FRAGE = """Du sortierst Unterlagen für die Einkommensteuererklärung in einem Steuerbüro. Du bekommst den Text eines \
