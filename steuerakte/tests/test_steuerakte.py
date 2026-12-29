@@ -322,8 +322,8 @@ def test_kassenzettel():
 @pytest.mark.parametrize("bisher,neu", [
     ("Druckerpatronen.jpg", "Kassenzettel Druckerpatronen OBI"),  # das Wort steht nicht auf dem Zettel
     ("fachbuch_steuer (1).jpg", "Kassenzettel Fachbuch steuer OBI"), ("IMG_0815 Arbeitsschuhe.jpg", "Kassenzettel Arbeitsschuhe OBI"),
-    ("Kassenzettel OBI Farbe Kinderzimmer.jpg", "Kassenzettel OBI Farbe Kinderzimmer"), ("Quittung Werkzeug 05.04.25.jpg", "Quittung Werkzeug 05.04.25 OBI"),
-    ("Rechnung Bohrmaschine.jpg", "Rechnung Bohrmaschine OBI"), ("Büromaterial.jpg", "Kassenzettel Büromaterial OBI"),
+    ("Kassenzettel OBI Farbe Kinderzimmer.jpg", "Kassenzettel OBI Farbe Kinderzimmer"), ("Quittung Werkzeug 05.04.25.jpg", "Quittung Werkzeug 05.04.25"),
+    ("Rechnung Bohrmaschine.jpg", "Rechnung Bohrmaschine"), ("Rechnung 12.jpg", "Rechnung 12"), ("RG_4711.jpg", "RG_4711"), ("rechnung.jpg", "rechnung"), ("Büromaterial.jpg", "Kassenzettel Büromaterial OBI"),
     ("IMG_0815.jpg", "Kassenzettel OBI"), ("Bon 12.jpg", "Kassenzettel OBI"), ("Kassenbon Mai 2025.jpg", "Kassenzettel OBI"), ("20250405_1422.jpg", "Kassenzettel OBI"),
     ("WhatsApp Image 2025-06-17 at 12.01.jpg", "Kassenzettel OBI"), ("8f3deadb-12ab-4cde.jpg", "Kassenzettel OBI"), ("PXL_20250405_142211.jpg", "Kassenzettel OBI"),
     ("REWE Einkauf.jpg", "Kassenzettel OBI"),  # der Zettel ist von OBI
@@ -554,7 +554,7 @@ def test_mehrere_belege_gleiches_thema():
 
 
 @pytest.mark.parametrize("bisher,art,neu", [
-    ("Rechnung 12.pdf", "Zahnreinigung", "Rechnung Zahnreinigung Weber 26.01.26"), ("Rechnung_0815.pdf", "Kassenzettel", "Rechnung Weber"),
+    ("Rechnung 12.pdf", "Zahnreinigung", "Rechnung Zahnreinigung Weber 26.01.26"), ("Rechnung_0815.pdf", "Kassenzettel", "Rechnung_0815"),
     ("RECHNUNG.pdf", "Quittung", "Rechnung Weber 26.01.26"), ("Rechnung 12.pdf", "Handwerkerrechnung", "Handwerkerrechnung Weber 26.01.26"),
     ("Abrechnung 1.pdf", "Hausgeld", "Hausgeld Weber 26.01.26"), ("scan.pdf", "Zahnreinigung", "Zahnreinigung Weber 26.01.26")])
 def test_rechnung_bleibt_rechnung(bisher, art, neu):

@@ -91,6 +91,8 @@ def sinnvoll(bisher: str, v: Vorschlag) -> bool:
 
 # Was Handy und Scanner in den Namen schreiben, samt Nummer: „IMG_0815“, „Scan (3)“
 _TECHNIK = re.compile(r"(?i)(?<![^\W_])(?:img|image|scan|dsc|pxl|whatsapp|screenshot|camscanner|foto|unbenannt|kopie|copy)(?![^\W\d_])[\W_]*(?:\d{1,8}(?![\d.])[\W_]*)*")
+# Steht das schon im Namen eines Kassenzettels, bleibt der Name genau so
+_LASSEN = re.compile(r"(?i)rechnung|quittung|invoice|receipt|(?<![^\W_])rg(?![^\W\d_])")
 _BELEGWORT = re.compile(r"(?i)zettel|bon\b|beleg|quittung|rechnung")
 
 
@@ -128,8 +130,8 @@ def dateiname(v: Vorschlag, bisher: str = "") -> str:
     if not _RECHNUNG.search(alt) or _RECHNUNG.search(neu):
         return neu
     erstes, _, rest = neu.partition(" ")
-    # „Kassenzettel REWE“ -> „Rechnung REWE“, aber „Zahnreinigung Weber“ -> „Rechnung Zahnreinigung Weber“
-    return sauber(f"Rechnung {rest if rest and (v.kassenzettel or _ALLGEMEIN.fullmatch(normal(erstes))) else neu}")
+    # „Beleg Weber“ -> „Rechnung Weber“, aber „Zahnreinigung Weber“ -> „Rechnung Zahnreinigung Weber“
+    return sauber(f"Rechnung {rest if rest and _ALLGEMEIN.fullmatch(normal(erstes)) else neu}")
 
 
 def _dateiname(v: Vorschlag, bisher: str = "") -> str:
@@ -141,6 +143,8 @@ def _dateiname(v: Vorschlag, bisher: str = "") -> str:
     if v.bleibt or {Path(bisher).suffix.lower(), v.datei.suffix.lower()} & (EXCEL | ANDERE):
         return ohne_endung(bisher)
     alt = sauber(ohne_endung(bisher))
+    if v.kassenzettel and _LASSEN.search(alt):
+        return alt
     if v.kassenzettel:
         return bon_name(alt, v) or sauber(f"Kassenzettel {laden(v.absender)}")
     if v.art and sinnvoll(alt, v):
