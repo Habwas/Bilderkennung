@@ -237,7 +237,23 @@ def mandant(tmp_path, monkeypatch):
     return m
 
 
-EINST = ablage.STANDARD | {"treiber": "Datev"}
+EINST = ablage.STANDARD | {"treiber": "Datev", "testbetrieb": "nein"}
+
+
+def test_testbetrieb_aendert_nichts(mandant, tmp_path, monkeypatch):
+    mandant.ordner_lesen(mandant.belege, nachgemachte_ki({}))
+    aktionen, echt = [], addison._lauf
+    monkeypatch.setattr(addison, "_lauf", lambda aktion, *a, **k: aktionen.append(aktion) or echt(aktion, *a, **k))
+    bericht = mandant.buchen(mandant.liste, ablage.STANDARD | {"treiber": "Datev"})  # Treiber eingestellt, trotzdem gesperrt
+    text = Path(bericht[-1]).read_text("utf-8-sig")
+    assert "nichts geändert" in bericht[0] and "119.00 €   Soll 3400 Wareneingang" in text and "an Haben 70010 Holz Müller GmbH" in text and "Steuer 19.00" in text
+    assert aktionen == ["Verlauf"] and mandant.liste[0]["stand"] == "offen"
+    assert not (tmp_path / "stapel.txt").exists() and not (tmp_path / "daten/10023/stapel").exists()
+
+
+@pytest.mark.parametrize("wert,test", [("ja", True), ("", True), ("quatsch", True), ("nein", False), (" Nein ", False)])
+def test_im_zweifel_testbetrieb(wert, test):
+    assert ablage.nur_test({"testbetrieb": wert}) == test and ablage.nur_test({}) and ablage.nur_test(ablage.STANDARD)
 
 
 def test_ganzer_weg(mandant, tmp_path):

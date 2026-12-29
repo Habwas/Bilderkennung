@@ -31,6 +31,7 @@ class Fenster(tk.Tk):
         self.arbeitet, self.halt = False, threading.Event()
         self.protocol("WM_DELETE_WINDOW", self.schliessen)
         self._oben()
+        self._betrieb_zeigen()
         self.status = tk.StringVar(value="Mandantennummer eingeben und öffnen. ADDISON muss gestartet und angemeldet sein.")
         ttk.Label(self, textvariable=self.status, padding=6).pack(fill="x", side="bottom")
         self._bearbeiten()
@@ -59,9 +60,18 @@ class Fenster(tk.Tk):
             k = ttk.Button(r, text=text, command=was)
             k.pack(side="left", padx=4)
             self.knoepfe.append(k)
+        self.buchknopf = self.knoepfe[-1]
         self.stopp = ttk.Button(r, text="Anhalten", command=self.halt.set, state="disabled")
         self.stopp.pack(side="left", padx=4)
         ttk.Button(r, text="Einstellungen", command=self.einstellen).pack(side="right")
+        self.betrieb = tk.Label(self, anchor="w", padx=10, pady=4)
+        self.betrieb.pack(fill="x", padx=8, pady=(0, 6))
+
+    def _betrieb_zeigen(self):
+        test = ablage.nur_test(self.einst)
+        self.betrieb.configure(text="TESTBETRIEB: In ADDISON wird nur gelesen, nichts geändert." if test else "ACHTUNG: „Bereite buchen“ schreibt in ADDISON."
+                               if self.einst["treiber"] else "Kein Importtreiber: Es entsteht nur eine DATEV-Datei.", background="#d9f2d9" if test else "#f8d0d0")
+        self.buchknopf["text"] = "Probelauf …" if test else "Bereite buchen …"
 
     def _liste(self):
         r = ttk.Frame(self, padding=(8, 0))
@@ -220,10 +230,11 @@ class Fenster(tk.Tk):
         if not bereit:
             messagebox.showinfo("Buchen", "Es gibt noch keine bereiten (grünen) Belege.")
             return
+        test = ablage.nur_test(self.einst)
         summe = sum(zahl(v["brutto"]) for v in bereit)
-        wohin = (f"Sie kommen als offener Stapel „KI …“ in ADDISON, Treiber „{self.einst['treiber']}“." if self.einst["treiber"]
+        wohin = ("Testbetrieb: Es entsteht nur eine Übersicht. In ADDISON wird nichts geändert." if test else f"Sie kommen als offener Stapel „KI …“ in ADDISON, Treiber „{self.einst['treiber']}“." if self.einst["treiber"]
                  else "Es ist noch kein Importtreiber eingestellt. Es entsteht nur eine DATEV-Datei zum Einlesen von Hand.")
-        if not messagebox.askyesno("Buchen", f"Mandant {m.nummer} {m.plan.daten['name']}\n{len(bereit)} Belege, zusammen {summe:.2f} €\n\n{wohin}\n\nJetzt starten?"):
+        if not messagebox.askyesno("Probelauf" if test else "Buchen", f"Mandant {m.nummer} {m.plan.daten['name']}\n{len(bereit)} Belege, zusammen {summe:.2f} €\n\n{wohin}\n\nJetzt starten?"):
             return
         einst = dict(self.einst)
 
@@ -231,7 +242,10 @@ class Fenster(tk.Tk):
             self.zeigen()
             self.status.set("Fertig.")
             messagebox.showinfo("Ergebnis", "\n".join(bericht) or "Nichts gebucht.")
-            if not einst["treiber"] and (m.ablage.ordner / "stapel").exists():
+            if test:
+                if bericht and Path(bericht[-1]).is_file():
+                    os.startfile(bericht[-1])
+            elif not einst["treiber"] and (m.ablage.ordner / "stapel").exists():
                 os.startfile(m.ablage.ordner / "stapel")
         self._los(lambda melden: m.buchen(bereit, einst, melden), fertig)
 
@@ -345,12 +359,12 @@ class Fenster(tk.Tk):
         f.title("Einstellungen")
         f.transient(self)
         var = {}
-        for i, (n, titel) in enumerate((("server", "Adresse von Ollama"), ("modell", "KI-Modell"), ("texterkennung", "Scans und Fotos lesen mit"), ("treiber", "Importtreiber in ADDISON"),
+        for i, (n, titel) in enumerate((("testbetrieb", "Testbetrieb (nichts in ADDISON ändern)"), ("server", "Adresse von Ollama"), ("modell", "KI-Modell"), ("texterkennung", "Scans und Fotos lesen mit"), ("treiber", "Importtreiber in ADDISON"),
                                         ("variante", "Importvariante"), ("berater", "Beraternummer in der Datei"))):
             var[n] = tk.StringVar(value=self.einst[n])
             ttk.Label(f, text=titel).grid(row=i, column=0, sticky="w", padx=8, pady=4)
             feld = ttk.Combobox(f, textvariable=var[n], width=44) if n == "treiber" else ttk.Combobox(
-                f, textvariable=var[n], width=44, values=ERKENNUNG, state="readonly") if n == "texterkennung" else ttk.Entry(f, textvariable=var[n], width=47)
+                f, textvariable=var[n], width=44, values=ERKENNUNG if n == "texterkennung" else ["ja", "nein"], state="readonly") if n in ("texterkennung", "testbetrieb") else ttk.Entry(f, textvariable=var[n], width=47)
             feld.grid(row=i, column=1, padx=8, pady=4)
             if n == "treiber":
                 def suchen(k=feld):
@@ -367,8 +381,12 @@ class Fenster(tk.Tk):
             if not werte["berater"].isdigit():
                 messagebox.showinfo("Einstellungen", "Die Beraternummer besteht nur aus Ziffern.", parent=f)
                 return
+            if ablage.nur_test(self.einst) and not ablage.nur_test(werte) and not messagebox.askyesno(
+                    "Testbetrieb ausschalten", "Ohne Testbetrieb kann das Programm Buchungen in ADDISON anlegen.\nWirklich ausschalten?", default="no", parent=f):
+                return
             self.einst = self.einst | werte
             ablage.einstellungen_speichern(self.einst)
+            self._betrieb_zeigen()
             f.destroy()
         ttk.Button(f, text="Speichern", command=fertig).grid(row=10, column=1, sticky="e", padx=8, pady=8)
 

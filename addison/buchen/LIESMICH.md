@@ -15,7 +15,7 @@ Liest Belege eines Mandanten, schlägt die Buchungen vor und legt sie nach Ihrer
 1. `Buchen-Start.bat`, Mandantennummer eingeben, **Öffnen**.
 2. **Belegordner lesen**: ein Ordner mit PDF, Fotos oder E-Rechnungen (XML) dieses einen Mandanten.
 3. Gelbe und rote Zeilen ansehen, berichtigen, **Geprüft, übernehmen**. Doppelklick öffnet den Beleg.
-4. **Bereite buchen**: bucht nur die grünen, nach einer Rückfrage.
+4. **Probelauf** zeigt, was gebucht würde. Ohne Testbetrieb heißt der Knopf **Bereite buchen** und bucht nur die grünen, nach einer Rückfrage.
 
 | Farbe | Bedeutung |
 |---|---|
@@ -24,6 +24,12 @@ Liest Belege eines Mandanten, schlägt die Buchungen vor und legt sie nach Ihrer
 | Rot | Lässt sich so nicht buchen; oder „ungeklärt“: Der Import brach ab, bitte in ADDISON nachsehen |
 
 Das Sachkonto kommt zuerst aus Ihren Korrekturen, dann aus den bisherigen Buchungen des Kreditors, erst zuletzt von der KI. Je mehr Sie prüfen, desto mehr wird von selbst grün.
+
+## Testbetrieb
+
+Von Anfang an eingeschaltet, zu erkennen am grünen Balken. Das Programm liest dann nur aus ADDISON. Statt „Bereite buchen“ gibt es **Probelauf**: Er schreibt eine Übersicht aller Buchungen, die entstanden wären, nach `daten/<Mandant>/probelauf`. Die Belege bleiben offen und lassen sich später richtig buchen.
+
+Ausschalten unter **Einstellungen → Testbetrieb → nein**, erst wenn die Übersichten stimmen.
 
 ## Scans und Fotos lesen
 
@@ -39,7 +45,7 @@ Firma, Beträge und Konto ordnet in jedem Fall die KI zu. Womit ein Beleg gelese
 
 ## Der Importtreiber
 
-Unter **Einstellungen** steht zuerst kein Importtreiber. Dann entsteht nur eine DATEV-Datei in `daten/<Mandant>/stapel`. Sie lässt sich in ADDISON von Hand einlesen: Rechnungswesen → weitere → Datenübernahme → Datev.
+Unter **Einstellungen** steht zuerst kein Importtreiber. Ist der Testbetrieb aus, entsteht dann nur eine DATEV-Datei in `daten/<Mandant>/stapel`. Sie lässt sich in ADDISON von Hand einlesen: Rechnungswesen → weitere → Datenübernahme → Datev.
 
 Für das direkte Buchen braucht ADDISON den Namen seines DATEV-Treibers. Die Auswahlliste zeigt mögliche Namen aus den ADDISON-Dateien; der richtige ist noch nicht bekannt. Nur mit einem Testmandanten ausprobieren.
 

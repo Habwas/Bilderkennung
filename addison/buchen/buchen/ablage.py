@@ -8,7 +8,12 @@ import os
 from pathlib import Path
 
 GRUND = Path(__file__).resolve().parent.parent
-STANDARD = {"server": "http://127.0.0.1:11434", "modell": "gemma4:e4b", "texterkennung": "automatisch", "treiber": "", "variante": "Extension", "berater": "1001"}
+STANDARD = {"testbetrieb": "ja", "server": "http://127.0.0.1:11434", "modell": "gemma4:e4b", "texterkennung": "automatisch", "treiber": "", "variante": "Extension", "berater": "1001"}
+
+
+def nur_test(einst: dict) -> bool:
+    """Im Zweifel ja: Nur ein ausdrückliches „nein“ erlaubt das Buchen."""
+    return einst.get("testbetrieb", "").strip().lower() != "nein"
 
 
 def einstellungen(pfad: Path | None = None) -> dict:

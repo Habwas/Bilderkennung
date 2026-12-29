@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import addison, datev, kontieren
-from .ablage import Ablage
+from .ablage import Ablage, nur_test
 from .lesen import ENDUNGEN, Ki, beleg_lesen, tag
 
 
@@ -83,7 +83,9 @@ class Mandant:
             w["konten"] |= {z["satz"]: z["konto"] for z in v["zeilen"]}
 
     def buchen(self, ausgewaehlt: list[dict], einst: dict, melden=lambda t: None) -> list[str]:
-        """Schreibt je Monat eine Datei und importiert sie, wenn ein Treiber eingestellt ist. Gibt den Bericht zurück."""
+        """Schreibt je Monat eine Datei und importiert sie, wenn ein Treiber eingestellt ist. Gibt den Bericht zurück.
+
+        Im Testbetrieb entsteht nur eine Übersicht: kein Import, keine Importdatei, kein Beleg ändert seinen Stand."""
         self.verlauf, self.verlauf_da = [], set()  # frisch holen: inzwischen kann jemand in ADDISON gebucht haben
         melden("Prüfe noch einmal gegen ADDISON ...")
         self.verlauf_holen()
@@ -94,6 +96,8 @@ class Mandant:
                 monate[tag(v["datum"]).replace(day=1)].append(v)
             else:
                 bericht.append(f"{Path(v['datei']).name}: nicht mehr bereit, übersprungen")
+        if nur_test(einst):
+            return bericht + self._probelauf(monate)
         for monat, liste in sorted(monate.items()):
             jetzt = datetime.now()
             stapel = f"KI {monat:%m.%Y} {jetzt:%d%m%y-%H%M%S}"
@@ -128,6 +132,24 @@ class Mandant:
             if liste[0]["stand"] != "gebucht":
                 break  # nach einem Fehler nicht mit dem nächsten Monat weitermachen
         return bericht
+
+    def _probelauf(self, monate: dict) -> list[str]:
+        if not monate:
+            return []
+        name = lambda nr: f"{nr} {self.plan.konten[nr]['name']}"
+        zeilen, anzahl = [f"PROBELAUF, nichts gebucht. Mandant {self.nummer} {self.plan.daten['name']}, {datetime.now():%d.%m.%Y %H:%M}"], 0
+        for monat, liste in sorted(monate.items()):
+            zeilen += ["", f"=== {monat:%m.%Y} ==="]
+            for v in liste:
+                zeilen += ["", f"{Path(v['datei']).name}: {v['name']}, Beleg {v['nummer'] or '(ohne Nummer)'} vom {tag(v['datum']):%d.%m.%Y}, {v['text']}"]
+                for s in datev.buchungen(v, self.plan):
+                    soll, haben = (s["konto"], s["gegenkonto"]) if s["sh"] == "S" else (s["gegenkonto"], s["konto"])
+                    zeilen.append(f"  {s['betrag']:.2f} €   Soll {name(soll)}   an Haben {name(haben)}   enthaltene Steuer {s['steuer']:.2f} €")
+                    anzahl += 1
+        ziel = self.ablage.ordner / "probelauf" / f"Probelauf_{datetime.now():%Y%m%d-%H%M%S}.txt"
+        ziel.parent.mkdir(exist_ok=True)
+        ziel.write_text("\n".join(zeilen) + "\n", "utf-8-sig")
+        return [f"Testbetrieb: In ADDISON wurde nichts geändert. {anzahl} Buchungen wären entstanden:", str(ziel)]
 
     def _stand(self, liste: list[dict], stand: str, stapel: str) -> None:
         for v in liste:
