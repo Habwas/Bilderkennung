@@ -88,6 +88,37 @@ def _eng(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).lower()
 
 
+_BEREICHE = list(dict.fromkeys(k.bereich for k in kategorien.ALLE))
+_JE_BEREICH = {k.je: k.bereich for k in kategorien.ALLE if k.je in ("kind", "konto", "objekt")}
+
+
+def eng_zeile(text: str) -> str:
+    """Wie _eng. Die Überschriften je Person heißen auf der Kanzleiseite anders: „Anlage N …“ statt „Nichtselbständige Arbeit …“."""
+    text = " ".join((text or "").split())
+    m = re.fullmatch(r"(Anlage N|Nichtselbständige Arbeit|Renten und andere Leistungen)\b\s*(.*?)\s*(?:\(\d+\))?", text, re.I)
+    if not m:
+        return _eng(text)
+    bereich = next(b for b in kategorien.PFLICHTIG if b.lower().startswith("renten") == m[1].lower().startswith("renten"))
+    if re.fullmatch(r"(?i)[-–:]?\s*Ehegatte(?:\s*/\s*Lebenspartner(?:\(in\))?)?", m[2]):
+        return _eng(kategorien.EHEGATTE[bereich].split("|")[0])
+    if m[2] and not re.search(r"(?i)[:/>|›»]| [-–] |ehega", m[2]) and len(m[2]) <= 30 or not m[2] and m[1].lower() == "anlage n":
+        return _eng(kategorien.PFLICHTIG[bereich].split("|")[0])
+    return _eng(text)
+
+
+def ist_kopf(text: str) -> bool:
+    """Überschrift eines Bereichs, auch „Kapitalvermögen - ING DiBa AG, 4711“ oder „Kinder - Paul“."""
+    eng, bereiche = eng_zeile(text), {_eng(b) for b in _BEREICHE}
+    personen = {_eng(x.split("|")[0]) for d in (kategorien.EHEGATTE, kategorien.PFLICHTIG) for x in d.values()}
+    return eng in bereiche or any(len(b) > 12 and eng.startswith(b) for b in bereiche | personen) \
+        or bool(re.match(rf"(?i)(?:{'|'.join(map(re.escape, _BEREICHE))})\s+[-–]\s", text.strip()))
+
+
+def kopf_mit_name(k: kategorien.Kategorie, wer: str) -> str:
+    """„Kapitalvermögen - ING“ in vergleichbarer Form, leer bei Bereichen ohne Namen."""
+    return _eng(k.bereich) + _eng(wer) if k.je in _JE_BEREICH and wer else ""
+
+
 def stufen_von(k: kategorien.Kategorie, wer: str) -> list[str]:
     """Bereich, Name und Unterordner in vergleichbarer Form. Hinter „|“ ist der Name geraten und zählt nicht."""
     if k.je == "person":
@@ -103,7 +134,7 @@ def ziel_finden(texte: list[dict], k: kategorien.Kategorie, wer: str) -> dict | 
     Zwei Formen: alles in einer Zeile („Sonderausgaben: Spenden …“) oder Überschrift und darunter die Unterordner.
     """
     stufen = stufen_von(k, wer)
-    zeilen = [(t, _eng(t["text"])) for t in texte]
+    zeilen = [(t, eng_zeile(t["text"])) for t in texte]
 
     def in_einer(eng: str) -> bool:
         stelle = 0
@@ -120,6 +151,20 @@ def ziel_finden(texte: list[dict], k: kategorien.Kategorie, wer: str) -> dict | 
         if eine:
             return eine[0] if len(eine) == 1 else None
 
+    # Dritte Form: Bereich und Name zusammen in der Überschrift („Kinder - Paul“), darunter die Unterordner
+    if mit_name := kopf_mit_name(k, wer):
+        stellen = [i for i, (_, eng) in enumerate(zeilen) if eng == mit_name]
+        if stellen:
+            if len(stellen) > 1:
+                return None
+            funde = []
+            for t, eng in zeilen[stellen[0] + 1:]:
+                if ist_kopf(t["text"]):
+                    break
+                if eng == stufen[-1] if "|" not in k.punkt else eng.startswith(stufen[-1]):
+                    funde.append(t)
+            return funde[0] if len(funde) == 1 else None
+
     koepfe = {_eng(x.split("|")[0]) for x in {q.bereich for q in kategorien.ALLE if q.je != "person"} | set(kategorien.EHEGATTE.values()) | set(kategorien.PFLICHTIG.values())}
 
     def ist(eng: str, s: str, genau: bool) -> bool:
@@ -131,7 +176,7 @@ def ziel_finden(texte: list[dict], k: kategorien.Kategorie, wer: str) -> dict | 
         return zeilen[anfaenge[0]][0] if len(anfaenge) == 1 else None
     funde = []
     for a in anfaenge:
-        ende = next((i for i in range(a + 1, len(zeilen)) if zeilen[i][1] != stufen[0] and any(zeilen[i][1].startswith(q) for q in koepfe if len(q) > 12 or zeilen[i][1] == q)
+        ende = next((i for i in range(a + 1, len(zeilen)) if zeilen[i][1] != stufen[0] and (any(zeilen[i][1].startswith(q) for q in koepfe if len(q) > 12 or zeilen[i][1] == q) or ist_kopf(zeilen[i][0]["text"]))
                      and not ist(zeilen[i][1], stufen[-1], "|" not in k.punkt)), len(zeilen))
         abschnitt = zeilen[a + 1:ende]
         if len(stufen) == 3:
@@ -165,6 +210,9 @@ def auswahl_finden(texte: list[dict]) -> dict[str, list[str]]:
                 # Nur anbieten, was sich beim Verschieben auch wiederfinden lässt
                 if name and name not in namen and _eng(name) and _eng(name) not in bekannt and not _eng(name).startswith(gekuerzt) and ziel_finden(texte, k, name):
                     namen.append(name)
+        if not namen:  # „Kinder - Paul“ als Überschrift, die Unterordner sind noch zugeklappt
+            koepfe = [m[1] for t in texte if (m := re.fullmatch(rf"{re.escape(_JE_BEREICH[je])}\s+[-–]\s+(.+?)[\s,;]*(?:\(\d+\))?", t["text"].strip(), re.I))]
+            namen = [n for n in koepfe if _eng(n) and _eng(n) not in bekannt and not re.search(r"(?i)hinzufügen", n) and [_eng(x) for x in koepfe].count(_eng(n)) == 1]
         ergebnis[je] = namen
     return ergebnis
 

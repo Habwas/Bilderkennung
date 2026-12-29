@@ -103,6 +103,37 @@ def test_jeder_bereich(baum):
                 assert fund and fund["nr"] == wege[kategorien.pfad(k, w)], (k.schluessel, w, fund)
 
 
+# So steht es seit dem 29.12.2026 in der Liste (Aufbau aus dem Fehlerbericht, Namen erfunden)
+ECHT = ["Beleg verschieben", "Nicht zugeordnete Belege", "Sonstiges", "Allgemeine Angaben", "Sonderausgaben", "Außergewöhnliche Belastungen", "Haushaltsnahe Aufwendungen",
+        "Vorsorgeaufwendungen", "Altersvorsorge", "Anlage N Stpfl", "Anlage N Ehegatte / Lebenspartner(in)", "Renten und andere Leistungen Stpfl",
+        "Renten und andere Leistungen Ehegatte / Lebenspartner(in)", "Sonstige Einkünfte", "Beteiligungen", "Kinder - Lena", "Kinder - Paul", "Vermietung und Verpachtung",
+        "Kapitalvermögen - ING DiBa AG, 1234567", "Kapitalvermögen - ING DiBa,", "Kapitalvermögen - DWS Invest Fonds, DE12 3456 7890 1234 5678 90", "Anlage EÜR",
+        "Sonstige Sachverhalte", "Nicht steuerlich relevante Belege", "Abbrechen", "Verschieben"]
+
+
+def test_echte_liste():
+    def texte(**offen):
+        zeilen = []
+        for z in ECHT:
+            zeilen += [z, *offen.get("unter", {}).get(z, [])]
+        return [{"nr": i, "text": z} for i, z in enumerate(zeilen)]
+
+    ing = "ING DiBa AG, 1234567"
+    assert portal.auswahl_finden(texte()) == {"kind": ["Lena", "Paul"], "konto": [ing, "ING DiBa", "DWS Invest Fonds, DE12 3456 7890 1234 5678 90"], "objekt": []}
+    k = kategorien.NACH_SCHLUESSEL
+    assert portal.ziel_finden(texte(), k["kapital_ertraege"], ing) is None  # noch zugeklappt
+    offen = {f"Kapitalvermögen - {ing}": ["Kapitalerträge", "Sonstiges"], "Kapitalvermögen - ING DiBa,": ["Kapitalerträge", "Sonstiges"], "Kinder - Paul": ["Schulgeld", "Kinderbetreuung"],
+             "Anlage N Stpfl": ["Einnahmen", "Werbungskosten"], "Anlage N Ehegatte / Lebenspartner(in)": ["Einnahmen", "Werbungskosten"]}
+    t = texte(unter=offen)
+    for schluessel, wer, kopf in (("kapital_ertraege", ing, f"Kapitalvermögen - {ing}"), ("kapital_sonstiges", "ING DiBa", "Kapitalvermögen - ING DiBa,"),
+                                  ("kind_betreuung", "Paul", "Kinder - Paul"), ("arbeit_einnahmen", "", "Anlage N Stpfl"),
+                                  ("arbeit_werbungskosten", "ehegatte", "Anlage N Ehegatte / Lebenspartner(in)")):
+        ziel = portal.ziel_finden(t, k[schluessel], wer)
+        start = next(x["nr"] for x in t if x["text"] == kopf)
+        assert ziel and ziel["text"] == k[schluessel].punkt and start < ziel["nr"] <= start + 2, schluessel
+    assert portal.ziel_finden(t, k["kind_betreuung"], "Lena") is None  # Pauls Ordner gehören nicht zu Lena
+
+
 @pytest.mark.parametrize("trenner", [": ", " / ", " - ", None])
 def test_auswahl(trenner):
     zeilen, v = [], []

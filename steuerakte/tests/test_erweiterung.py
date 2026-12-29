@@ -12,7 +12,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import sync_playwright
 
 from steuerakte import bericht, erweiterung, kategorien, portal
-from tests.test_portal import ZIELE, server  # noqa: F401
+from tests.test_portal import ECHT, ZIELE, server  # noqa: F401
 
 
 # Macht den Nachbau schwieriger: Belege und Menü gekapselt, Symbol als Text im Menü, Menü öffnet schon beim Drücken
@@ -107,6 +107,37 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
     text = bericht.DATEI.read_text("utf-8", "replace")
     assert "Bereich nicht gefunden" in text and 'id="dlg"' in text and "Scan (3)" not in text
     assert ergebnis["rest"] == ["Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"]
+
+
+def test_echte_liste(monkeypatch):
+    """Zugeklappte Liste wie in ADDISON: genau die richtige Überschrift wird geöffnet, und nur sie."""
+    monkeypatch.setattr(erweiterung.time, "sleep", lambda s: None)
+    e = erweiterung.Erweiterung.__new__(erweiterung.Erweiterung)
+    e._bis = lambda frage, sekunden=0: frage()
+    e._menue = lambda name, punkt: offen.clear()
+    offen: list[str] = []
+    unter = {"Sonderausgaben": ["Spenden und Mitgliedsbeiträge", "Sonstiges"], "Vermietung und Verpachtung": ["Musterstr. 5", "Weg 7"], "Weg 7": ["Einnahmen", "Werbungskosten"],
+             **{z: ["Kapitalerträge", "Sonstiges"] for z in ECHT if z.startswith("Kapital")}, **{z: ["Kinderbetreuung", "Sonstiges"] for z in ECHT if z.startswith("Kinder")},
+             **{z: ["Einnahmen", "Werbungskosten"] for z in ECHT if z.startswith("Anlage N")}}
+
+    def zeilen(liste=ECHT) -> list[str]:
+        return [x for z in liste for x in [z, *(zeilen(unter[z]) if z in offen else [])]]
+
+    def ruf(name, *werte, rahmen=None):
+        if name == "texte":
+            return [{"rahmen": 0, "wert": [{"nr": i, "text": z, "neu": True, "schwebt": True} for i, z in enumerate(zeilen())]}]
+        if name == "waehlen":
+            offen.append(zeilen()[werte[0]])
+        return [{"rahmen": 0, "wert": True}]
+
+    e.ruf = ruf
+    fund = e.auswahl(["a.pdf"])
+    assert fund["kind"] == ["Lena", "Paul"] and fund["objekt"] == ["Musterstr. 5", "Weg 7"] and fund["konto"][:2] == ["ING DiBa AG, 1234567", "ING DiBa"]
+    for schluessel, wer, weg in (("kapital_ertraege", "ING DiBa AG, 1234567", ["Kapitalvermögen - ING DiBa AG, 1234567"]), ("kind_betreuung", "Paul", ["Kinder - Paul"]),
+                                 ("arbeit_einnahmen", "", ["Anlage N Stpfl"]), ("arbeit_einnahmen", "ehegatte", ["Anlage N Ehegatte / Lebenspartner(in)"]),
+                                 ("miete_werbungskosten", "Weg 7", ["Vermietung und Verpachtung", "Weg 7"])):
+        offen.clear()
+        assert e._ziel(kategorien.NACH_SCHLUESSEL[schluessel], wer) and offen == weg, schluessel
 
 
 def test_auswahl_zweiter_versuch():

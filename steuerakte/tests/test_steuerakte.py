@@ -274,6 +274,18 @@ def test_bank_abkuerzungen(konten, absender, erwartet):
     assert (funde[0] if len(funde) == 1 else "") == erwartet
 
 
+def test_konto_wie_in_addison():
+    konten = ["ING DiBa AG, 1234567", "ING DiBa", "DWS Invest Fonds, DE12 3456 7890 0012 3456 78", "DKB, 9876 543210"]
+
+    def funde(text, absender, gelesen=""):
+        return erkennen.konto_finden(konten, text, absender, gelesen)
+
+    assert funde("ing.diba Zinsen", "ing.diba") == ["ING DiBa AG, 1234567"]  # der zweite Eintrag ist nur unvollständig angelegt
+    assert len(funde("ING 7777777", "ING", "ING 7777777")) == 2  # fremde Nummer: lieber fragen
+    assert funde("Depot 12345678", "Unbekannt") == [konten[2]]  # im Beleg nur die Kontonummer, in ADDISON die ganze IBAN
+    assert funde("IBAN DE99 1203 0000 9876 5432 10", "DKB") == [konten[3]]
+
+
 def test_objekt_finden():
     def funde(text, *objekte):
         return erkennen.objekt_finden(list(objekte or ("Musterstr. 5, Zwickau", "ETW Beispielweg 7a")), text)

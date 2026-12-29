@@ -391,7 +391,11 @@ def bank_passt(eintrag: str, gelesen: str) -> int:
 
 
 def _nur_rechtsform(eintraege: list[str]) -> str:
-    """„ING.DiBa“ und „ING.DiBa AG“ sind dasselbe, dann zählt der vollständige Eintrag. Leer, wenn sie sich sonst noch unterscheiden."""
+    """„ING.DiBa“ und „ING.DiBa AG, 4711“ sind dasselbe, dann zählt der vollständige Eintrag. Leer, wenn sie sich sonst noch unterscheiden."""
+    mit_nummer = [x for x in eintraege if re.search(r"\d", x)]
+    if len(mit_nummer) == 1:  # die anderen sind nur unvollständig angelegt
+        nackt = [re.sub(r"\w*\d\w*", " ", x) for x in eintraege]
+        return mit_nummer[0] if _nur_rechtsform(nackt) else ""
     def kern(x: str) -> tuple:
         return tuple(sorted(bankworte(x, True))), tuple(w for w in normal(x).split() if any(c.isdigit() for c in w) or w in _KONTOART - _RECHTSFORM - {"bank"})
     if len({kern(x) for x in eintraege}) != 1:
@@ -407,8 +411,14 @@ def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> l
     def einer(treffer: list[str]) -> list[str]:
         return [x] if len(treffer) > 1 and (x := _nur_rechtsform(treffer)) else treffer
 
-    ziffern = re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", text))
-    genau = [x for x in konten if (n := nummer(x)) and any(z.endswith(n) for z in ziffern)]
+    def gleich(n: str, z: str) -> bool:
+        """Im Beleg steht die ganze IBAN und in ADDISON nur das Ende oder umgekehrt, führende Nullen zählen nicht."""
+        return z.endswith(n) or len(z.lstrip("0")) >= 6 and n.endswith(z.lstrip("0"))
+
+    def ziffern_in(t: str) -> list[str]:
+        return re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", t))
+
+    genau = [x for x in konten if (n := nummer(x)) and any(gleich(n, z) for z in ziffern_in(text))]
     if genau:
         return einer(genau)
     # Gibt es bei dieser Bank nur ein Konto, ist es das, auch wenn im Beleg eine andere Nummer steht
@@ -417,6 +427,8 @@ def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> l
     if not treffer and not re.search(r"bank|sparkasse", normal(f"{absender} {gelesen}")):
         # Die Bank steht nur irgendwo im Text. Kommt der Beleg von einer anderen Bank, zählt das nicht.
         treffer = [x for x in konten if (b := bankworte(x, True)) and b <= bankworte(text)]
+    if len(treffer) > 1 and any(re.search(r"\d", x) for x in treffer) and any(len(z) >= 5 for z in ziffern_in(gelesen)):
+        return treffer  # der Beleg nennt eine Nummer, die zu keinem Eintrag passt
     return einer(treffer)
 
 

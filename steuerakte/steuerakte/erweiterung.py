@@ -23,7 +23,7 @@ from pathlib import Path
 from . import bericht, kategorien
 from .erkennen import ENDUNGEN
 from .mandant import aus_titel
-from .portal import _ENDUNG, PortalFehler, _eng, auswahl_finden, einstellungen, merken, stufen_von, ziel_finden
+from .portal import _ENDUNG, PortalFehler, _eng, auswahl_finden, eng_zeile, einstellungen, ist_kopf, kopf_mit_name, merken, stufen_von, ziel_finden
 
 ORDNER = Path(__file__).resolve().parent.parent / "edge_erweiterung"
 WARTEN = 10.0
@@ -510,7 +510,7 @@ class Erweiterung:
         """Klickt die eine Überschrift an, die so heißt oder, bei gekürzten Namen, so anfängt."""
         for rahmen, texte in self._listen():
             for passt in (lambda e: e == stufe, lambda e: len(stufe) > 12 and e.startswith(stufe)):
-                koepfe = [t for t in texte if passt(_eng(t["text"]))]
+                koepfe = [t for t in texte if passt(eng_zeile(t["text"]))]
                 if len(koepfe) == 1:
                     self.ruf("waehlen", koepfe[0]["nr"], koepfe[0]["text"], rahmen=rahmen)
                     time.sleep(0.8)
@@ -519,14 +519,21 @@ class Erweiterung:
 
     def _ziel(self, k: kategorien.Kategorie, wer: str) -> tuple[int, dict] | None:
         """Sucht den Bereich und öffnet dafür, wenn nötig, das Auswahlfeld und zugeklappte Überschriften."""
-        if fund := self._bis(lambda: self._suchen(k, wer), 5):
+        stufen, mit_name = stufen_von(k, wer), kopf_mit_name(k, wer)
+
+        def zeile_da(eng: str) -> bool:
+            return any(eng_zeile(t["text"]) == eng for _, texte in self._listen() for t in texte)
+
+        if fund := self._bis(lambda: self._suchen(k, wer), 1.5):
             return fund
-        stufen = stufen_von(k, wer)
+        # Ist die Überschrift schon da, muss sie nur noch aufgeklappt werden. Sonst lädt die Liste vielleicht noch.
+        if not zeile_da(mit_name or stufen[0]) and (fund := self._bis(lambda: self._suchen(k, wer), 3.5)):
+            return fund
         if not any(_eng(t["text"]).startswith(stufen[0]) for _, texte in self._listen() for t in texte) and self.ruf("auswahlfeld_auf"):
             bericht.schritt("Auswahlfeld geöffnet")
             if fund := self._bis(lambda: self._suchen(k, wer), 2):
                 return fund
-        for stufe in stufen[:-1]:
+        for stufe in [mit_name] if mit_name and zeile_da(mit_name) else stufen[:-1]:
             if not self._aufklappen(stufe):
                 break
             bericht.schritt("Überschrift aufgeklappt")
@@ -612,7 +619,18 @@ class Erweiterung:
                 vorher = {t["text"] for _, texte in self._listen() for t in texte}
                 if not self._aufklappen(_eng(k.bereich)):
                     continue
-                neue = list(dict.fromkeys(t["text"] for _, texte in self._listen() for t in texte if t["text"] not in vorher))
+
+                def darunter() -> list[str]:  # nur, was zwischen dieser und der nächsten Überschrift neu dazugekommen ist
+                    for _, texte in self._listen():
+                        for i, t in enumerate(texte):
+                            if eng_zeile(t["text"]) == _eng(k.bereich):
+                                bis = next((j for j in range(i + 1, len(texte)) if ist_kopf(texte[j]["text"])), len(texte))
+                                if neu := [x["text"] for x in texte[i + 1:bis] if x["text"] not in vorher]:
+                                    return list(dict.fromkeys(neu))
+                    return []
+
+                neue = self._bis(darunter, 3) or []
+                bericht.schritt(f"Unter „{k.bereich}“: " + (", ".join(bericht.anonym(n) for n in neue[:8]) or "nichts Neues"))
                 fund = {**fund, **{j: w for j, w in lesen().items() if w}}
                 if not fund.get(je):
                     fest = {_eng(x.split("|")[0]) for q in kategorien.ALLE for x in (q.bereich, q.punkt) if x}

@@ -150,3 +150,10 @@ Angesehen am 29.12.2026 mit einem Testmandanten, ohne etwas zu ändern. Die Kanz
 | `../api_erkunden/` | Listet alle Schnittstellen und Befehle eines Rechners mit ADDISON auf |
 | `../buchen/` | Belege mit lokaler KI kontieren und buchen |
 | `../anbindung/` | Liest Mandanten und Eingänge, mit Tests an einem nachgebauten ADDISON |
+
+## Liste „Verschieben“ in der Digitalen Steuerakte (Fehlerbericht vom 29.12.2026)
+
+- Fenster „Beleg verschieben“ mit einem Baum (`role=tree`, Zeilen `a[role=treeitem]`). Alle Bereiche sind zugeklappt, ein Klick auf die Zeile klappt sie auf.
+- Kinder und Konten stehen mit dem Namen in der Überschrift: „Kinder - Vorname“, „Kapitalvermögen - Bank, Nummer“. Die Nummer ist eine Kontonummer oder eine IBAN und kann fehlen, dann endet die Zeile mit einem Komma. Die Unterordner stehen darunter.
+- Auf der Kanzleiseite heißt „Nichtselbständige Arbeit …“ dort „Anlage N …“, je einmal für die steuerpflichtige Person und für „Ehegatte / Lebenspartner(in)“.
+- „Vermietung und Verpachtung“ steht ohne Namen da. Wie die Immobilien darunter heißen, ist noch nicht sicher bekannt.
