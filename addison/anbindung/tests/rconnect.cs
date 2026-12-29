@@ -1,7 +1,7 @@
 // Nachbau von rconnect.definitions.dll für den Test
 using System; using System.Collections.Generic;
 namespace RConnect.Definitions {
-    public class Enums { public enum KontaktType { Kontakt = 0, Ehegatte = 3 } public enum Kontoinhaber { Steuerpflichtiger, Ehegatte, Beide } }
+    public class Enums { public enum OpenMode { Normal, DisabledAuthentication, BbsExeExclusive, UseEmbedded } public enum KontaktType { Kontakt = 0, Ehegatte = 3 } public enum Kontoinhaber { Steuerpflichtiger, Ehegatte, Beide } }
     public enum MandantLoadContext { Mandant }
     public class Bankverbindung {
         public string Bankbezeichnung { get; set; } public string IBAN { get; set; } public string Konto { get; set; } public bool Privat { get; set; }
@@ -27,5 +27,14 @@ namespace RConnect.Definitions {
         public IKontakt GetKontaktInterface(Enums.KontaktType t) { return new Mensch(); }
         public List<Bankverbindung> Bankverbindungen { get { return new List<Bankverbindung> { Bank("Sparkasse Zwickau"), Bank("DKB") }; } }
     }
-    public class ResourceConnection { public static IBOLibrary ConnectToLibrary() { return new Lib(); } public static IBOLibrary ConnectToLibrary(int modus) { throw new Exception(); } }
+    public class ResourceConnection {
+        public enum ConnectionType { ADDISON, Akte }
+        public static ConnectionType? CurrentConnectionType { get; set; }
+        public static IBOLibrary ConnectToLibrary() {
+            if (CurrentConnectionType != ConnectionType.ADDISON) throw new Exception("CurrentConnectionType ist null.");
+            if (Environment.GetEnvironmentVariable("NUR_BESTEHEND") != null) throw new Exception("innen");
+            return new Lib();
+        }
+        public static IBOLibrary ConnectToLibrary(Enums.OpenMode modus) { if (modus != Enums.OpenMode.UseEmbedded) throw new Exception(); return new Lib(); }
+    }
 }

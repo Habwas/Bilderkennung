@@ -80,7 +80,10 @@ function Step([string]$Name, [scriptblock]$Tun, [switch]$Klar) {
         Write-Ergebnis "OK  $wie  [$($uhr.ElapsedMilliseconds) ms]"
         return , $w
     } catch {
-        Write-Ergebnis ('FEHLER 0x{0:X8} {1}  [{2} ms]' -f $_.Exception.HResult, (Hide-Meldung $_.Exception.Message), $uhr.ElapsedMilliseconds)
+        # Der eigentliche Grund steckt oft in mehreren Hüllen
+        $x = $_.Exception; while ($x.InnerException) { $x = $x.InnerException }
+        Write-Ergebnis ('FEHLER 0x{0:X8} {1}: {2}  [{3} ms]' -f $x.HResult, $x.GetType().Name, (Hide-Meldung $x.Message), $uhr.ElapsedMilliseconds)
+        if ($Voll -and $x.StackTrace) { Write-Ergebnis "    bei $(Hide-Meldung ((($x.StackTrace -split "`n") | Select-Object -First 3) -join ' | '))" }
         return $null
     }
 }
@@ -177,10 +180,21 @@ public static class Bausteine {
     return "$($script:Definitionen.GetName().Version)"
 }
 
-function Open-Rconnect {
-    # Die Fassung ohne Angaben: normale Anmeldung mit den Rechten des Benutzers
+function Select-Rconnect {
+    # Sagt nur diesem Vorgang, dass ADDISON gemeint ist (und nicht Akte oder SBS). In ADDISON ändert das nichts.
     $t = $script:Definitionen.GetType('RConnect.Definitions.ResourceConnection', $true)
-    return , $t.GetMethod('ConnectToLibrary', [Type[]]@()).Invoke($null, @())
+    $art = [Enum]::Parse($script:Definitionen.GetType('RConnect.Definitions.ResourceConnection+ConnectionType', $true), 'ADDISON')
+    $t.GetProperty('CurrentConnectionType').SetValue($null, $art, $null)
+    return "$($t.GetProperty('CurrentConnectionType').GetValue($null, $null))"
+}
+
+function Open-Rconnect([switch]$Bestehend) {
+    $t = $script:Definitionen.GetType('RConnect.Definitions.ResourceConnection', $true)
+    # Ohne Angaben: normale Anmeldung mit den Rechten des Benutzers
+    if (-not $Bestehend) { return , $t.GetMethod('ConnectToLibrary', [Type[]]@()).Invoke($null, @()) }
+    # Die Verbindung mitbenutzen, bei der sich der Benutzer in diesem Vorgang schon angemeldet hat
+    $art = $script:Definitionen.GetType('RConnect.Definitions.Enums+OpenMode', $true)
+    return , $t.GetMethod('ConnectToLibrary', [Type[]]@($art)).Invoke($null, @([Enum]::Parse($art, 'UseEmbedded')))
 }
 
 function Show-Konten($Liste, [string]$Wer) {
@@ -195,14 +209,21 @@ function Show-Konten($Liste, [string]$Wer) {
 
 function Test-Rconnect([int]$Nr) {
     if (-not (Step 'rconnect laden' { Import-Rconnect } -Klar)) { return $false }
+    Step 'Verbindungsart' { Select-Rconnect } -Klar | Out-Null
     $lib = Step 'ConnectToLibrary' { Open-Rconnect }
     $offen = $null -ne $lib -and (Step 'IsOpen' { $lib.IsOpen() }.GetNewClosure() -Klar)
+    $bo = $null
     if (-not $offen) {
         Write-Ergebnis 'Noch einmal, vorher über ADDISON Connect angemeldet:'
-        if ($null -eq (Step 'Connect' { Connect-Addison })) { return $false }
-        $lib = Step 'ConnectToLibrary' { Open-Rconnect }
+        $bo = Step 'Connect' { Connect-Addison }
+        if ($null -eq $bo -or -not (Step 'IsOpen' { Invoke-Addison $bo 'IsOpen' }.GetNewClosure() -Klar)) { return $false }
+        $lib = Step 'ConnectToLibrary mit bestehender Anmeldung' { Open-Rconnect -Bestehend }
         $offen = $null -ne $lib -and (Step 'IsOpen' { $lib.IsOpen() }.GetNewClosure() -Klar)
-        if (-not $offen) { return $false }
+        if (-not $offen) {
+            $lib = Step 'ConnectToLibrary' { Open-Rconnect }
+            $offen = $null -ne $lib -and (Step 'IsOpen' { $lib.IsOpen() }.GetNewClosure() -Klar)
+        }
+        if (-not $offen) { Step 'Close' { Invoke-Addison $bo 'Close' }.GetNewClosure() | Out-Null; return $false }
     }
     try {
         $m = Step 'GetMandant' { $lib.GetMandant([uint32]$Nr, $false) }.GetNewClosure() -Klar
@@ -226,7 +247,10 @@ function Test-Rconnect([int]$Nr) {
         $eheg = Step 'Ehegatte' { $d.GetKontaktInterface($art) }.GetNewClosure() -Klar
         if ($null -ne $eheg) { Show-Konten (Step '  Bankverbindungen' { Get-Feld 'IKontakt' $eheg 'Bankverbindungen' }.GetNewClosure() -Klar) 'Ehegatte' }
         return $true
-    } finally { Step 'Close' { $lib.Close() }.GetNewClosure() -Klar | Out-Null }
+    } finally {
+        if ($null -eq $bo) { Step 'Close' { $lib.Close() }.GetNewClosure() -Klar | Out-Null }
+        else { Step 'Close' { Invoke-Addison $bo 'Close' }.GetNewClosure() | Out-Null }
+    }
 }
 
 if ([IntPtr]::Size -ne 4 -and -not $Nachbau) {
