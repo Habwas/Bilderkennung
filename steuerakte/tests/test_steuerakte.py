@@ -581,6 +581,39 @@ def test_mehrere_belege_erst_nachsehen(monkeypatch, tmp_path):
     assert erkennen.MEHRERE in ergebnis([d("1", "Erfundene GmbH")]).hinweise and erkennen.MEHRERE in ergebnis([]).hinweise
 
 
+def test_anschreiben_und_beleg(monkeypatch, tmp_path):
+    """Vorne ein Anschreiben, dahinter der Beleg: ein Vorgang, eingeordnet nach dem Beleg."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    brief, beleg = "Steuerbüro Muster 02.01.2026 Sehr geehrter Herr Max Mustermann, anbei erhalten Sie", "DRK Musterstadt Zuwendungsbestätigung vom 05.04.2025"
+    monkeypatch.setattr(erkennen, "seiten", lambda d, hoechstens=3: ([brief, beleg], 2))
+    spende = {"art": "Spendenbescheinigung", "absender": "DRK Musterstadt", "datum": "05.04.2025", "bereich": "spenden"}
+
+    def ergebnis(erste, ueberblick=None):
+        ki, gefragt = KiAttrappe(), []
+        ki.einordnen = lambda text: gefragt.append(text) or (spende if text == beleg else erste)
+        ki.ueberblick = lambda texte: ueberblick or pytest.fail("nicht nötig")
+        ki.logo = lambda bild: ""
+        return erkennen.erkennen(Path("a.pdf"), Mandant("Max Mustermann"), ki), gefragt
+
+    d = lambda s, art, absender, bereich: {"seiten": s, "art": art, "absender": absender, "person": "", "bereich": bereich}
+    zwei = [d("1", "Anschreiben", "Steuerbüro Muster", "sachverhalte"), d("2", "Spendenbescheinigung", "DRK Musterstadt", "spenden")]
+    for bereich in ("nicht_relevant", "unklar", "sachverhalte"):
+        v, gefragt = ergebnis({"art": "Anschreiben", "absender": "Steuerbüro Muster", "datum": "02.01.2026", "bereich": bereich, "mehrere": True}, zwei)
+        assert (v.kategorie, v.absender, v.datum, v.hinweise) == ("spenden", "DRK Musterstadt", date(2025, 4, 5), []), bereich
+        assert gefragt[-1] == beleg
+    v, _ = ergebnis({"art": "Anschreiben", "absender": "Steuerbüro Muster", "bereich": "nicht_relevant"})  # die KI sah nur einen Beleg
+    assert (v.kategorie, v.sicher) == ("spenden", True)
+    v, gefragt = ergebnis({**spende, "mehrere": True}, zwei)  # schon richtig eingeordnet: nicht noch einmal fragen
+    assert v.sicher and len(gefragt) == 1
+    v, _ = ergebnis({**spende, "absender": "Steuerbüro Muster", "datum": "02.01.2026", "mehrere": True}, zwei)  # Bereich stimmt, Absender vom Anschreiben
+    assert (v.absender, v.datum) == ("DRK Musterstadt", date(2025, 4, 5))
+    assert not erkennen.nur_beilage("Werbungskosten", "arbeit_werbungskosten") and erkennen.nur_beilage("Werbung", "")
+    # Zwei echte Belege bleiben ein Fehler
+    zwei[0] = d("1", "Rechnung", "Steuerbüro Muster", "sachverhalte")
+    assert ergebnis({**spende, "mehrere": True}, zwei)[0].hinweise[0].startswith("FEHLER: 2 Belege")
+    assert erkennen.seiten_von("2-3, 5 und 9", 6) == [1, 2, 4]
+
+
 def test_mehrere_belege_gleiches_thema():
     m = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"], ["ING", "DKB"], ["Weg 7"])
     text = "ING-DiBa ING DKB Maler Weber Dach Huber Kita Sonnenschein Max Mustermann Erika Mustermann Paul Mustermann Lena Mustermann Weg 7"
