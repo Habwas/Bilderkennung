@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 GRUND = Path(__file__).resolve().parent.parent
-STANDARD = {"server": "http://127.0.0.1:11434", "modell": "gemma4:e4b", "treiber": "", "variante": "Extension", "berater": "1001"}
+STANDARD = {"server": "http://127.0.0.1:11434", "modell": "gemma4:e4b", "texterkennung": "automatisch", "treiber": "", "variante": "Extension", "berater": "1001"}
 
 
 def einstellungen(pfad: Path | None = None) -> dict:

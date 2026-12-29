@@ -11,7 +11,7 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from buchen import ablage, addison, kontieren
 from buchen.ablauf import Mandant
-from buchen.lesen import ARTEN, Ki, tag, zahl
+from buchen.lesen import ARTEN, ERKENNUNG, Ki, tag, zahl
 
 FARBEN = {"bereit": "#d9f2d9", "ansehen": "#fff3c4", "Fehler": "#f8d0d0", "ungeklärt": "#f8d0d0", "gebucht": "#e8e8e8", "Datei erstellt": "#dce8f8"}
 SPALTEN = {"stand": ("Stand", 90), "datum": ("Datum", 80), "name": ("Firma", 200), "nummer": ("Belegnummer", 120), "brutto": ("Brutto", 80),
@@ -210,7 +210,7 @@ class Fenster(tk.Tk):
             self.status.set("Belege gelesen. Gelbe und rote Zeilen bitte ansehen.")
             if probleme:
                 messagebox.showwarning("Nicht alles ging", "\n".join(probleme[:25]))
-        self._los(lambda melden: m.ordner_lesen(Path(ordner), Ki(einst["server"], einst["modell"]), melden, lambda: not self.halt.is_set()), fertig)
+        self._los(lambda melden: m.ordner_lesen(Path(ordner), Ki(einst["server"], einst["modell"], erkennung=einst["texterkennung"]), melden, lambda: not self.halt.is_set()), fertig)
 
     def buchen(self):
         if not self.mandant:
@@ -280,7 +280,7 @@ class Fenster(tk.Tk):
             self.meldung.set("")
             return
         fehler, hinweise = self.mandant.pruefen(v)
-        self.meldung.set("\n".join([f"✗ {t}" for t in fehler] + [f"• {t}" for t in hinweise]) + (f"\nSachkonto aus: {v['kontoquelle']}" if v["kontoquelle"] else ""))
+        self.meldung.set("\n".join([f"✗ {t}" for t in fehler] + [f"• {t}" for t in hinweise]) + (f"\nSachkonto aus: {v['kontoquelle']}" if v["kontoquelle"] else "") + (f"\nGelesen mit: {v['quelle']}" if v.get("quelle") else ""))
 
     def _suchen(self, e, feld: ttk.Combobox, arten: str):
         if not self.mandant or e.keysym in ("Up", "Down", "Return", "Tab"):
@@ -345,11 +345,12 @@ class Fenster(tk.Tk):
         f.title("Einstellungen")
         f.transient(self)
         var = {}
-        for i, (n, titel) in enumerate((("server", "Adresse von Ollama"), ("modell", "KI-Modell"), ("treiber", "Importtreiber in ADDISON"),
+        for i, (n, titel) in enumerate((("server", "Adresse von Ollama"), ("modell", "KI-Modell"), ("texterkennung", "Scans und Fotos lesen mit"), ("treiber", "Importtreiber in ADDISON"),
                                         ("variante", "Importvariante"), ("berater", "Beraternummer in der Datei"))):
             var[n] = tk.StringVar(value=self.einst[n])
             ttk.Label(f, text=titel).grid(row=i, column=0, sticky="w", padx=8, pady=4)
-            feld = ttk.Combobox(f, textvariable=var[n], width=44) if n == "treiber" else ttk.Entry(f, textvariable=var[n], width=47)
+            feld = ttk.Combobox(f, textvariable=var[n], width=44) if n == "treiber" else ttk.Combobox(
+                f, textvariable=var[n], width=44, values=ERKENNUNG, state="readonly") if n == "texterkennung" else ttk.Entry(f, textvariable=var[n], width=47)
             feld.grid(row=i, column=1, padx=8, pady=4)
             if n == "treiber":
                 def suchen(k=feld):

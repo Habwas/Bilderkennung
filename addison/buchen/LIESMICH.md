@@ -25,6 +25,18 @@ Liest Belege eines Mandanten, schlägt die Buchungen vor und legt sie nach Ihrer
 
 Das Sachkonto kommt zuerst aus Ihren Korrekturen, dann aus den bisherigen Buchungen des Kreditors, erst zuletzt von der KI. Je mehr Sie prüfen, desto mehr wird von selbst grün.
 
+## Scans und Fotos lesen
+
+Unter **Einstellungen** wählbar. PDFs mit Text und E-Rechnungen brauchen keine Texterkennung.
+
+| Auswahl | Was passiert |
+|---|---|
+| `automatisch` (Standard) | Nimmt den schnelleren Weg. Zuerst gilt Windows als schneller, nach fünf Scans zählen die seit dem Programmstart gemessenen Zeiten. Geht das Ergebnis von Windows nicht auf, zum Beispiel weil Netto und Steuer nicht den Endbetrag ergeben, liest die KI das Bild noch einmal. |
+| `windows` | Immer die Texterkennung von Windows, ohne zweiten Versuch durch die KI. Braucht das deutsche Sprachpaket. |
+| `ki` | Immer die KI. Meist langsamer, bei Handschrift und schlechten Fotos oft besser. |
+
+Firma, Beträge und Konto ordnet in jedem Fall die KI zu. Womit ein Beleg gelesen wurde, steht unten beim Beleg.
+
 ## Der Importtreiber
 
 Unter **Einstellungen** steht zuerst kein Importtreiber. Dann entsteht nur eine DATEV-Datei in `daten/<Mandant>/stapel`. Sie lässt sich in ADDISON von Hand einlesen: Rechnungswesen → weitere → Datenübernahme → Datev.

@@ -16,7 +16,7 @@ from PIL import Image
 
 HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER.parent))
-from buchen import ablage, ablauf, addison, datev, kontieren, lesen  # noqa: E402
+from buchen import ablage, ablauf, addison, datev, kontieren, lesen, schrift  # noqa: E402
 
 PLAN = {"mandant": 10023, "name": "Tischlerei Mustermann GmbH", "beginn": "2026-01-01", "ende": "2026-12-31", "kontenrahmen": "3",
         "steuer": [{"nr": 9, "name": "VSt", "satz": "19.00", "art": ""}, {"nr": 3, "name": "USt", "satz": "19.00", "art": ""}],
@@ -146,7 +146,7 @@ def test_erechnung(plan):
     assert lesen.erechnung(b"<html/>") is None and lesen.erechnung(b"<!DOCTYPE x><Invoice/>") is None
 
 
-def nachgemachte_ki(antwort, konto="4930", abschrift="Holz Müller Rechnung R-77 vom 05.11.2026 Summe 119,00"):
+def nachgemachte_ki(antwort, konto="4930", abschrift="Holz Müller Rechnung R-77 vom 05.11.2026 Summe 119,00", erkennung="ki"):
     gefragt = []
 
     def ollama(r):
@@ -154,7 +154,7 @@ def nachgemachte_ki(antwort, konto="4930", abschrift="Holz Müller Rechnung R-77
         gefragt.append(d)
         inhalt = abschrift if "images" in d["messages"][0] else json.dumps({"konto": konto} if "konto" in d["format"]["properties"] else antwort)
         return httpx.Response(200, json={"message": {"content": inhalt}})
-    ki = lesen.Ki("", "m", httpx.Client(transport=httpx.MockTransport(ollama), base_url="http://x"))
+    ki = lesen.Ki("", "m", httpx.Client(transport=httpx.MockTransport(ollama), base_url="http://x"), erkennung)
     ki.gefragt = gefragt
     return ki
 
@@ -163,9 +163,54 @@ def test_erfundenes_faellt_auf(tmp_path):
     d = tmp_path / "a.png"
     Image.new("RGB", (50, 50)).save(d)
     b = lesen.beleg_lesen(d, d.read_bytes(), nachgemachte_ki(BELEG), "M")
-    assert b["hinweise"] == [] and b["quelle"] == "Scan"
+    assert b["hinweise"] == [] and b["quelle"] == "KI"
     b = lesen.beleg_lesen(d, d.read_bytes(), nachgemachte_ki(BELEG | {"brutto": "911.00", "nummer": "X-9"}), "M")
     assert len(b["hinweise"]) == 2 and b["nummer"] == ""
+
+
+GUT = "Holz Müller Rechnung R-77 vom 05.11.2026 Netto 100,00 Steuer 19,00 Summe 119,00"
+
+
+@pytest.mark.parametrize("wahl,windows,quelle,abgeschrieben", [
+    ("automatisch", GUT, "Texterkennung von Windows", 0), ("automatisch", GUT.replace("119,00", "179,00"), "KI, weil", 1), ("automatisch", "", "KI, weil", 1),
+    ("automatisch", None, "KI", 1), ("ki", GUT, "KI", 1), ("windows", GUT, "Texterkennung von Windows", 0)])
+def test_auswahl_texterkennung(tmp_path, monkeypatch, wahl, windows, quelle, abgeschrieben):
+    monkeypatch.setattr(lesen, "_tempo", {"windows": [], "ki": []})
+    monkeypatch.setattr(schrift, "lesen", lambda bilder: None if windows is None else [windows] * len(bilder))
+    d = tmp_path / "a.png"
+    Image.new("RGB", (50, 50)).save(d)
+    ki = nachgemachte_ki(BELEG, abschrift=GUT, erkennung=wahl)
+    b = lesen.beleg_lesen(d, d.read_bytes(), ki, "M")
+    assert b["quelle"].startswith(quelle) and sum("images" in g["messages"][0] for g in ki.gefragt) == abgeschrieben and b["hinweise"] == []
+
+
+def test_windows_gewaehlt_aber_gesperrt(tmp_path, monkeypatch):
+    monkeypatch.setattr(schrift, "lesen", lambda bilder: None)
+    d = tmp_path / "a.png"
+    Image.new("RGB", (50, 50)).save(d)
+    with pytest.raises(lesen.KiFehler, match="automatisch"):
+        lesen.beleg_lesen(d, d.read_bytes(), nachgemachte_ki(BELEG, erkennung="windows"), "M")
+
+
+def test_der_schnellere_weg(monkeypatch):
+    for w, k, soll in (([], [], True), ([], [5], True), ([70], [60], True), ([1] * 5, [60], True), ([70] * 5, [60], False)):
+        monkeypatch.setattr(lesen, "_tempo", {"windows": w, "ki": k})
+        assert lesen.windows_schneller() == soll
+
+
+def test_schrift_ist_die_kopie_aus_der_steuerakte():
+    dort = HIER.parents[2] / "steuerakte/steuerakte"
+    if not dort.exists():
+        pytest.skip("Ordner allein kopiert")
+    for n in ("schrift.py", "schrift.ps1"):
+        assert (HIER.parent / "buchen" / n).read_text("utf-8") == (dort / n).read_text("utf-8")
+
+
+def test_fehlender_steuersatz():
+    zeilen = lambda n, s: kontieren.zeilen_aus_beleg({"brutto": str(Decimal(n) + Decimal(s)), "steuer": [{"satz": ",", "netto": n, "steuer": s}]})
+    assert zeilen("15.00", "2.85") == ([{"betrag": "17.85", "satz": "19.00", "konto": ""}], [])
+    assert zeilen("100.00", "7.00")[0][0]["satz"] == "7.00"
+    assert zeilen("100.00", "12.00")[1] and zeilen("0.10", "0.01")[1]  # passt zu keinem oder zu beiden: Hinweis
 
 
 def test_nur_eigenes_netz():

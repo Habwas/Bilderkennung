@@ -14,6 +14,6 @@ Voneinander unabhängige Programme:
 
 Jeder dieser Ordner lässt sich allein auf einen anderen Rechner kopieren. Befehle wie `python -m pytest tests` immer im jeweiligen Ordner ausführen.
 
-`tresor.py` liegt in `steuerakte/` als Kopie aus `dokument_auslesen/rechnungsassistent/`. Ein Test prüft, dass beide gleich sind.
+`tresor.py` liegt in `steuerakte/` als Kopie aus `dokument_auslesen/rechnungsassistent/`. Ein Test prüft, dass beide gleich sind. Ebenso liegen `schrift.py` und `schrift.ps1` aus `steuerakte/` als Kopie in `addison/buchen/`.
 
 Die Belegprüfung liegt als eigenes Projekt daneben, unter `../belegpruefung`.

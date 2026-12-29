@@ -97,11 +97,14 @@ def zeilen_aus_beleg(b: dict) -> tuple[list[dict], list[str]]:
         satz, netto, steuer = zahl(s.get("satz")) or NULL, zahl(s.get("netto")), zahl(s.get("steuer"))
         if not netto and not steuer:
             continue
+        if not satz and netto and steuer:  # Satz nicht gelesen: Er folgt aus Netto und Steuer, wenn genau einer passt
+            passend = [x for x in (Decimal(19), Decimal(7)) if abs(abs(netto) * x / 100 - abs(steuer)) <= CENT]
+            satz = passend[0].quantize(Decimal("0.01")) if len(passend) == 1 else satz
         if netto is None and satz:
             netto = (steuer * 100 / satz).quantize(CENT)
             hinweise.append("Der Nettobetrag fehlt und wurde aus der Steuer berechnet")
         netto, steuer = abs(netto or NULL), abs(steuer or NULL)
-        if abs(netto * satz / 100 - steuer) > max(CENT, netto * Decimal("0.0005")):
+        if not satz and steuer or abs(netto * satz / 100 - steuer) > max(CENT, netto * Decimal("0.0005")):
             hinweise.append(f"Netto und Steuer passen nicht zu {satz.normalize():f} %")
         zeilen.append({"betrag": str(netto + steuer), "satz": str(satz), "konto": ""})
     if gesamt and len(zeilen) == 1 and abs(Decimal(zeilen[0]["betrag"]) - gesamt) <= CENT:
@@ -142,7 +145,7 @@ def vorschlag(beleg: dict, plan: Kontenplan, gelernt: dict, barkonto: str) -> di
     return {"art": art, "name": name, "nummer": beleg["nummer"][:36], "datum": (d.isoformat() if (d := tag(beleg["datum"])) else ""), "text": text[:60],
             "waehrung": (beleg.get("waehrung") or "EUR").upper().replace("€", "EUR"), "brutto": str(abs(zahl(beleg.get("brutto")) or NULL)),
             "gegenkonto": gegen, "zeilen": zeilen, "volltext": beleg.get("text", ""), "inhalt": beleg.get("inhalt", ""),
-            "angezahlt": beleg.get("angezahlt", ""), "lesehinweise": hinweise + mehr, "kontoquelle": "", "geprueft": False, "stand": "offen"}
+            "angezahlt": beleg.get("angezahlt", ""), "lesehinweise": hinweise + mehr, "quelle": beleg.get("quelle", ""), "kontoquelle": "", "geprueft": False, "stand": "offen"}
 
 
 def konten_eintragen(v: dict, plan: Kontenplan, verlauf: list[dict], gelernt: dict, fragen) -> None:
