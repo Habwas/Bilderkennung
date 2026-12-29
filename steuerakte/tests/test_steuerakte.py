@@ -319,6 +319,21 @@ def test_kassenzettel():
     assert ablage.dateiname(v("REWE"), "Bon 12.jpg") == "Kassenzettel REWE"
 
 
+@pytest.mark.parametrize("bisher,neu", [
+    ("Druckerpatronen.jpg", "Kassenzettel Druckerpatronen OBI"),  # das Wort steht nicht auf dem Zettel
+    ("fachbuch_steuer (1).jpg", "Kassenzettel Fachbuch steuer OBI"), ("IMG_0815 Arbeitsschuhe.jpg", "Kassenzettel Arbeitsschuhe OBI"),
+    ("Kassenzettel OBI Farbe Kinderzimmer.jpg", "Kassenzettel OBI Farbe Kinderzimmer"), ("Quittung Werkzeug 05.04.25.jpg", "Quittung Werkzeug 05.04.25 OBI"),
+    ("Rechnung Bohrmaschine.jpg", "Rechnung Bohrmaschine OBI"), ("Büromaterial.jpg", "Kassenzettel Büromaterial OBI"),
+    ("IMG_0815.jpg", "Kassenzettel OBI"), ("Bon 12.jpg", "Kassenzettel OBI"), ("Kassenbon Mai 2025.jpg", "Kassenzettel OBI"), ("20250405_1422.jpg", "Kassenzettel OBI"),
+    ("WhatsApp Image 2025-06-17 at 12.01.jpg", "Kassenzettel OBI"), ("8f3deadb-12ab-4cde.jpg", "Kassenzettel OBI"), ("PXL_20250405_142211.jpg", "Kassenzettel OBI"),
+    ("REWE Einkauf.jpg", "Kassenzettel OBI"),  # der Zettel ist von OBI
+])
+def test_kassenzettel_behaelt_sinn(bisher, neu):
+    v = erkennen.Vorschlag(Path("1.jpg"), art="Kassenzettel", absender="OBI Markt")
+    assert ablage.dateiname(v, bisher) == neu
+    assert ablage.dateiname(erkennen.Vorschlag(Path("1.jpg"), art="Kassenzettel", hinweise=[erkennen.UNSICHER]), "Druckerpatronen.jpg") == "Kassenzettel Druckerpatronen"
+
+
 @pytest.mark.parametrize("bisher,bleibt", [
     ("Rechnung Maler Schmidt.pdf", True), ("Malerrechnung_Schmidt_2025.pdf", True), ("Schmidt Rechnung 17.06.25.pdf", True), ("Handwerkerrechnung.pdf", True),
     ("IMG_0815.jpg", False), ("Scan (3).pdf", False), ("20250617.pdf", False), ("Rechnung 12.pdf", False), ("Dokument Neu.pdf", False), ("WhatsApp Image 2025-06-17 at 12.01.jpg", False),
