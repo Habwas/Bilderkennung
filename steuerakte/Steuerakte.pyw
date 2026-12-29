@@ -45,6 +45,12 @@ FRAGEN = {
 }
 
 
+def uebersicht(m: mandant.Mandant) -> str:
+    """Was vor dem ersten Beleg über den Mandanten bekannt ist. Fehlt hier etwas, das in ADDISON steht, wurde es nicht gelesen."""
+    teile = (("Konten", m.konten), ("Kinder", m.kinder), ("Immobilien", m.objekte))
+    return "Aus ADDISON bekannt:  " + "   |   ".join(f"{titel}: {', '.join(werte) or 'keine gefunden'}" for titel, werte in teile)
+
+
 class Fenster(ttk.Window):
     def __init__(self):
         super().__init__(title="Steuerakte sortieren", themename="flatly", size=(1200, 680), minsize=(850, 450))
@@ -95,6 +101,8 @@ class Fenster(ttk.Window):
         self.balken.pack(fill="x", padx=10, pady=6)
         self.uhr, self.zeiten = zeit.Uhr(), tk.StringVar()
         ttk.Label(self, textvariable=self.zeiten, padding=(10, 0)).pack(fill="x")
+        self.bekannt = tk.StringVar()
+        ttk.Label(self, textvariable=self.bekannt, padding=(10, 0), bootstyle="secondary").pack(fill="x")
 
         unten = ttk.Frame(self, padding=10)
         unten.pack(side="bottom", fill="x")
@@ -198,6 +206,7 @@ class Fenster(ttk.Window):
         self.gelesen_fuer, self.m, self.personen = m.name or "Ohne Mandant", m, {}
         self.abgeleitet = ""
         self.paar.set("")
+        self.bekannt.set("")
         self.stopp.clear()
         self.schalten(True)
         self.balken.configure(maximum=len(dateien), value=0)
@@ -248,6 +257,7 @@ class Fenster(ttk.Window):
         self.stopp.clear()
         self.schalten(True)
         self.uhr.leeren()
+        self.bekannt.set("")
         self.portal_belege = queue.Queue()
         threading.Thread(target=self.portal_arbeiten, args=(portal, None if eigener else erweiterung, adresse, m, self.portal_belege, nummer, jahr), daemon=True).start()
 
@@ -408,6 +418,7 @@ class Fenster(ttk.Window):
             fund = p.auswahl(p.namen())
         except Exception as e:  # ohne Auswahl geht es weiter, dann wird von Hand eingetippt
             bericht.schreiben("Auswahl nicht gelesen", e, p.kontext.pages, klartext=type(e).__name__ == "PortalFehler")
+            self.post.put(("auswahl", m))
             return m
         m = replace(m, kinder=fund.get("kind") or m.kinder, konten=fund.get("konto") or m.konten, objekte=fund.get("objekt") or m.objekte)
         self.post.put(("auswahl", m))
@@ -544,6 +555,7 @@ class Fenster(ttk.Window):
                 self.uhr.neue_datei()
             elif art == "auswahl":
                 self.m = inhalt
+                self.bekannt.set(uebersicht(inhalt))
             elif art == "mandant":
                 self.m, self.gelesen_fuer = inhalt, inhalt.name
                 self.wahl.set(inhalt.name + (f" und {inhalt.ehegatte}" if inhalt.ehegatte else ""))

@@ -109,6 +109,20 @@ def test_ablauf(server, tmp_path, monkeypatch, art):  # noqa: F811
     assert ergebnis["rest"] == ["Scan (3).pdf", "doppelt.pdf", "doppelt.pdf"]
 
 
+def test_auswahl_zweiter_versuch():
+    e = erweiterung.Erweiterung.__new__(erweiterung.Erweiterung)
+    gefragt = []
+
+    def bei(name):
+        gefragt.append(name)
+        if len(gefragt) == 1:
+            raise erweiterung.PortalFehler("Das Menü ließ sich nicht öffnen.")
+        return {"konto": ["ING"]}
+
+    e._auswahl_bei = bei
+    assert e.auswahl(["a", "a", "b", "c"]) == {"konto": ["ING"]} and gefragt == ["b", "c"]
+
+
 def test_zugeklappt(monkeypatch):
     """Bereiche und Namen zeigen ihren Inhalt erst nach einem Klick."""
     monkeypatch.setattr(erweiterung.time, "sleep", lambda s: None)

@@ -239,6 +239,34 @@ def test_bank_zuordnen():
     assert wer([], "Commerzbank AG") == ("Commerzbank AG", False)
 
 
+@pytest.mark.parametrize("konten,absender,erwartet", [
+    (["ING.DiBa AG", "DKB"], "ing.diba", "ING.DiBa AG"), (["ING-DiBa AG", "DKB"], "INGDiBa", "ING-DiBa AG"),
+    (["ing.diba", "ING.DiBa AG", "DKB"], "ING-DiBa", "ING.DiBa AG"),  # dieselbe Bank doppelt angelegt: der volle Name
+    (["ing.diba 4711", "ING.DiBa AG 4712"], "ING", ""), (["ING", "ING Depot"], "ING", ""),
+    (["Spk Zwickau", "DKB"], "Sparkasse Zwickau", "Spk Zwickau"), (["Sparkasse Zwickau"], "Spk. Zwickau", "Sparkasse Zwickau"),
+    (["Spk Zwickau"], "Sparkasse Chemnitz", ""), (["Sparkasse", "Sparkasse Zwickau"], "Sparkasse Zwickau", "Sparkasse Zwickau"),
+    (["KSK Musterstadt", "SSK Musterstadt"], "Kreissparkasse Musterstadt", "KSK Musterstadt"), (["SSK Musterstadt"], "Kreissparkasse Musterstadt", ""),
+    (["VoBa Musterstadt"], "Volksbank Musterstadt eG", "VoBa Musterstadt"), (["Volksb. Musterst."], "Volksbank Musterstadt eG", "Volksb. Musterst."),
+    (["Volksb. Musterst."], "Volksbank Beispielheim", ""), (["VR-Bank Musterstadt"], "Volksbank Raiffeisenbank Musterstadt eG", "VR-Bank Musterstadt"),
+    (["Coba", "HVB"], "Commerzbank AG", "Coba"), (["Coba", "HVB"], "UniCredit Bank GmbH", "HVB"), (["SWB", "ING"], "Süd West Bank AG", "SWB"),
+    (["DB", "ING"], "Deutsche Bank AG", "DB"), (["DKB"], "Deutsche Skatbank", ""),
+])
+def test_bank_abkuerzungen(konten, absender, erwartet):
+    funde = erkennen.konto_finden(konten, f"{absender} Max Mustermann", absender, "")
+    assert (funde[0] if len(funde) == 1 else "") == erwartet
+
+
+def test_objekt_finden():
+    def funde(text, *objekte):
+        return erkennen.objekt_finden(list(objekte or ("Musterstr. 5, Zwickau", "ETW Beispielweg 7a")), text)
+
+    for text in ("Musterstraße 5", "Muster Str. 5", "Musterstr.5, 08056 Zwickau", "Objekt Musterstraße"):
+        assert funde(text) == ["Musterstr. 5, Zwickau"], text
+    assert funde("Beispielweg 7 a") == ["ETW Beispielweg 7a"]
+    assert funde("Musterstraße 57") == funde("Musterstr. 6 in Zwickau") == funde("Beispielweg 7") == funde("Beispielweg 7b") == []
+    assert funde("Haus am See", "Haus am See") == ["Haus am See"]
+
+
 def test_vorname_genuegt():
     m = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"])
 
@@ -481,6 +509,33 @@ def test_mehrere_belege_erst_nachsehen(monkeypatch, tmp_path):
     assert v.hinweise[0] == "FEHLER: 2 Belege in einer Datei, bitte trennen: Seite 1-2 Beleg DRK; Seite 4 Beleg Kita Sonnenschein"
     assert gefragt[-1] == alle_seiten  # auch die Seiten, die sonst nicht gelesen werden
     assert erkennen.MEHRERE in ergebnis([d("1", "Erfundene GmbH")]).hinweise and erkennen.MEHRERE in ergebnis([]).hinweise
+
+
+def test_mehrere_belege_gleiches_thema():
+    m = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"], ["ING", "DKB"], ["Weg 7"])
+    text = "ING-DiBa ING DKB Maler Weber Dach Huber Kita Sonnenschein Max Mustermann Erika Mustermann Paul Mustermann Lena Mustermann Weg 7"
+
+    def pruefen(kategorie, *dokumente):
+        v = erkennen.Vorschlag(Path("a.pdf"), kategorie=kategorie, text=text, absender=dokumente[0][0])
+        liste = [{"seiten": str(i), "art": "Beleg", "absender": a, "person": p, "bereich": b} for i, (a, b, p) in enumerate(dokumente, 1)]
+        return erkennen.mehrere_pruefen(v, liste, text, m), v
+
+    def ergebnis(*a):
+        return pruefen(*a)[0]
+
+    miete, zinsen, kita, lohn = "miete_werbungskosten", "kapital_ertraege", "kind_betreuung", "arbeit_einnahmen"
+    assert ergebnis(miete, ("Maler Weber", miete, ""), ("Dach Huber", miete, "")) == ""  # zwei Rechnungen zur selben Immobilie
+    assert ergebnis(zinsen, ("ING", zinsen, "Max Mustermann"), ("ING-DiBa", zinsen, "Erika Mustermann")) == ""
+    assert ergebnis(kita, ("Kita Sonnenschein", kita, "Paul Mustermann"), ("Maler Weber", kita, "Max Mustermann")) == ""
+    assert ergebnis(miete, ("Maler Weber", miete, ""), ("Gibt Esnicht", miete, "")) == ""
+    # Ein Thema, nur nicht sicher welches: gelb statt Fehler
+    assert ergebnis(miete, ("Maler Weber", "handwerker", ""), ("Dach Huber", "handwerker", "")) == "Bereich bitte bestätigen"
+    hinweis, v = pruefen(kategorien.UNKLAR, ("Maler Weber", miete, ""), ("Dach Huber", miete, ""))
+    assert (hinweis, v.kategorie, v.wer) == ("Bereich bitte bestätigen", miete, "Weg 7")
+    # Verschiedene Ordner: weiterhin ein Fehler
+    for a in ((zinsen, ("ING", zinsen, ""), ("DKB", zinsen, "")), (kita, ("Kita Sonnenschein", kita, "Paul Mustermann"), ("Maler Weber", kita, "Lena Mustermann")),
+              (lohn, ("Maler Weber", lohn, "Max Mustermann"), ("Dach Huber", lohn, "Erika Mustermann")), (miete, ("Maler Weber", miete, ""), ("Dach Huber", "handwerker", ""))):
+        assert ergebnis(*a).startswith("FEHLER: 2 Belege"), a
 
 
 @pytest.mark.parametrize("bisher,art,neu", [
