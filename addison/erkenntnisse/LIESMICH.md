@@ -95,6 +95,34 @@ Technisch wichtig: Die Klasse `Bankverbindung` hat `Kontoinhaber` und `KontoInha
 - Die Mandantennummer war beim Test auf der geöffneten Seite nicht zu finden. Ob sie auf anderen Seiten steht, ist offen. Zum sicheren Erkennen des Mandanten reicht sie dort also bisher nicht.
 - Kinder, Konten und Objekte liest die Steuerakte aus der Liste „Verschieben“.
 
+### Aufbau des Beleghubs (Mandantenansicht)
+
+Angesehen am 29.12.2026 mit der Anmeldung eines Testmandanten, ohne etwas zu ändern. Alles hier ist geprüft, gilt aber nur für diese Ansicht. **Die Kanzleiansicht kann abweichen.**
+
+| Was | Wo |
+|---|---|
+| Ganzer Beleghub | Gekapselt in `<wk-receipts-hub>` (Shadow DOM). `document.querySelector` findet darin nichts. |
+| Name des Mandanten | Oben in der Kopfzeile neben „Beleghub“, außerhalb der Kapsel. Keine Mandantennummer. |
+| Ordner links | `[data-testid="navigation-rail"]`, Knöpfe mit `aria-label`, z. B. „Steuerakte 2024 (freigegebener Ordner)“. Der offene hat `aria-current="page"`. |
+| Belege | `[data-testid="receipt-view"]`, zwei Gruppen: noch nicht übermittelt und übermittelt |
+| Beleg im Raster | `[data-receipt-id]`, drei Punkte `button[id^="more-actions-"]` |
+| Beleg in der Liste | Zeile in `[role=treegrid]`, drei Punkte `button[id^="list-more-actions"]`. Spalten: Name, Zusammenfassung, Typ, Hochgeladen am, Warnungen |
+| Umschalten | `button#grid` und `button#list` |
+| Leiste bei gesetztem Haken | `#action-bar-wrapper`, darin `#move-button` „Verschieben“ |
+
+Menü mit den drei Punkten:
+
+- Noch nicht übermittelt: An Kanzlei übermitteln, Verschieben, Bearbeiten, Herunterladen, Löschen
+- Schon übermittelt: Erneut übermitteln, Herunterladen, Löschen. **„Verschieben“ fehlt**, der Beleg ist für den Mandanten gesperrt.
+
+Folgen für die Steuerakte:
+
+- Einsortieren geht nicht über die Mandantenansicht. „Verschieben“ (über die Leiste angesehen) bietet dort nur ganze Jahre an, keine Bereiche wie „Spenden“.
+- Einen Bestätigungsknopf gibt es in dieser Liste nicht. Ein Klick auf ein Jahr verschiebt also vermutlich sofort (nicht ausprobiert).
+- Die drei Punkte haben in Raster und Liste verschiedene Merkmale. Nach dem Umschalten müssen sie neu gezeigt werden.
+
+Auf der Kanzleiseite zuerst prüfen: gleiche Kapsel, gleiche Merkmale, Name in der Kopfzeile, Bereiche unter „Verschieben“, Bestätigungsknopf.
+
 ## Offene Punkte
 
 1. `Neue-Eingaenge.bat` am echten ADDISON laufen lassen und mit dem Themenmanager vergleichen.

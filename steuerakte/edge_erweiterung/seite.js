@@ -1,8 +1,10 @@
 // Kleine, sofort fertige Handgriffe in der Seite. Gewartet und entschieden wird im Programm.
 // Rückgabe null heißt: in diesem Rahmen gibt es das nicht.
-if (window.__steuerakteStand !== '1.5') {
-  window.__steuerakteStand = '1.5';
+if (window.__steuerakteStand !== '1.6') {
+  window.__steuerakteStand = '1.6';
   const ERLAUBT = ['Verschieben', 'Herunterladen'];  // nichts anderes wird je in einem Menü angeklickt
+  // Hinweis, Menüs und im Beleghub Navigation, Ordnertitel und Belege: „Ohne Zuordnung“ ist kein Mandant
+  const NICHT_KOPF = '#steuerakte-hinweis,[role=menu],[role=dialog],[data-testid=navigation-rail],[data-testid=category-header],[data-testid=after-sorting-control],[data-testid=receipt-view]';
   const ENDUNG = /\.(pdf|jpe?g|png|tiff?|bmp|webp|heic)$/i;
   const eng = t => (t || '').replace(/\s+/g, ' ').trim();
   const da = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
@@ -116,7 +118,7 @@ if (window.__steuerakteStand !== '1.5') {
     kopf: sel => {
       const belege = sel ? tief(sel).map(p => karte(p, sel)) : [], aus = [];
       for (const e of alle('*', document.body)) {
-        if (/^(SCRIPT|STYLE|OPTION|SELECT|INPUT|TEXTAREA)$/.test(e.tagName) || e.closest('#steuerakte-hinweis,[role=menu],[role=dialog]') || belege.some(b => b.contains(e))) continue;
+        if (/^(SCRIPT|STYLE|OPTION|SELECT|INPUT|TEXTAREA)$/.test(e.tagName) || e.closest(NICHT_KOPF) || belege.some(b => b.contains(e))) continue;
         const g = e.getBoundingClientRect(), t = eng(e.innerText);
         if (g.top > 320 || g.height > 140 || t.length < 4 || t.length > 90) continue;
         const weg = [];
