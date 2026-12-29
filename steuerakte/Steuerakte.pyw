@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, simpledialog
 
 import ttkbootstrap as ttk
 
-from steuerakte import ablage, anmeldung, bericht, erkennen, gelernt, kategorien, mandant
+from steuerakte import ablage, anmeldung, bericht, erkennen, gelernt, kategorien, mandant, zeit
 
 SPALTEN = {"original": ("Original", 200), "name": ("Neuer Name", 300), "bereich": ("Bereich", 330), "hinweise": ("Bitte prüfen", 300)}
 
@@ -88,6 +88,8 @@ class Fenster(ttk.Window):
         ttk.Label(self, textvariable=self.status, padding=(10, 0)).pack(fill="x")
         self.balken = ttk.Progressbar(self)
         self.balken.pack(fill="x", padx=10, pady=6)
+        self.uhr, self.zeiten = zeit.Uhr(), tk.StringVar()
+        ttk.Label(self, textvariable=self.zeiten, padding=(10, 0)).pack(fill="x")
 
         unten = ttk.Frame(self, padding=10)
         unten.pack(side="bottom", fill="x")
@@ -194,6 +196,7 @@ class Fenster(ttk.Window):
         self.stopp.clear()
         self.schalten(True)
         self.balken.configure(maximum=len(dateien), value=0)
+        self.uhr.start()
         threading.Thread(target=self.arbeiten, args=(dateien, m), daemon=True).start()
 
     # --- ADDISON Direkt ---
@@ -239,6 +242,7 @@ class Fenster(ttk.Window):
         self.paar.set("")
         self.stopp.clear()
         self.schalten(True)
+        self.uhr.leeren()
         self.portal_belege = queue.Queue()
         threading.Thread(target=self.portal_arbeiten, args=(portal, None if eigener else erweiterung, adresse, m, self.portal_belege, nummer, jahr), daemon=True).start()
 
@@ -418,6 +422,7 @@ class Fenster(ttk.Window):
             elif namen.count(name) > 1:
                 v = erkennen.Vorschlag(Path(name), hinweise=["Mehrere Belege heißen gleich, bitte in ADDISON von Hand"])
             else:
+                self.post.put(("datei", None))
                 try:
                     datei = p.herunterladen(name, ordner, i)
                 except Exception as e:
@@ -440,6 +445,7 @@ class Fenster(ttk.Window):
             if self.stopp.is_set():
                 break
             self.post.put(("status", f"{i} von {len(belege)}: {neu} wird einsortiert …"))
+            self.post.put(("datei", None))
             k = kategorien.NACH_SCHLUESSEL[schluessel]
             if k.je in FELD:  # „Paul Mustermann“ eingetippt, in ADDISON heißt er nur „Paul“
                 moeglich = getattr(m, FELD[k.je])
@@ -484,11 +490,14 @@ class Fenster(ttk.Window):
             return
         self.stopp.clear()
         self.balken.configure(value=0, maximum=len(bereit))
+        self.uhr.start()
         self.schalten(True)
         self.portal_belege.put(("einsortieren", bereit))
 
     def schalten(self, laeuft: bool) -> None:
         self.laeuft = laeuft
+        if not laeuft:
+            self.uhr.stopp()
         for k in (*self.knoepfe, self.ablegen_knopf):
             k.configure(state="disabled" if laeuft else "normal")
         self.wahl.configure(state="disabled" if laeuft else "readonly")
@@ -508,6 +517,7 @@ class Fenster(ttk.Window):
                     schluss = "Angehalten. Die Liste ist nicht vollständig."
                     break
                 self.post.put(("status", f"{i} von {len(dateien)}: {datei.name} wird gelesen …"))
+                self.post.put(("datei", None))
                 v = erkennen.erkennen(datei, m, ki)
                 if datei in gleiche:
                     v.hinweise.append(f"Gleicher Inhalt wie {gleiche[datei].name}")
@@ -525,6 +535,8 @@ class Fenster(ttk.Window):
             art, inhalt = self.post.get()
             if art == "status":
                 self.status.set(inhalt)
+            elif art == "datei":
+                self.uhr.neue_datei()
             elif art == "auswahl":
                 self.m = inhalt
             elif art == "mandant":
@@ -534,6 +546,7 @@ class Fenster(ttk.Window):
                 self.mandant_waehlen(*inhalt)
             elif art == "anzahl":
                 self.balken.configure(value=0, maximum=max(1, inhalt))
+                self.uhr.start()
             elif art == "frage":
                 self.status.set("Bitte im Browser anmelden und den Ordner öffnen.")
                 auftraege, text = inhalt
@@ -552,16 +565,19 @@ class Fenster(ttk.Window):
                 self.einsortieren_knopf.configure(state="disabled")
                 self.status.set(inhalt or "Der Browser ist geschlossen.")
             elif art == "erledigt":
+                self.uhr.datei_fertig()
                 self.eintraege[inhalt]["erledigt"] = True
                 self.zeigen(inhalt)
                 self.balken.step(0.999)
             elif art == "misslungen":
                 zeile, name, grund = inhalt
+                self.uhr.datei_fertig(zaehlt=False)
                 self.eintraege[zeile].update(portal=name, geprueft=False, hand=True)
                 self.eintraege[zeile]["v"].hinweise.append(grund)
                 self.zeigen(zeile)
             elif art == "vorschlag":
                 inhalt, name = inhalt if isinstance(inhalt, tuple) else (inhalt, None)
+                self.uhr.datei_fertig(zaehlt=not inhalt.bleibt and not any(h.startswith("Nicht heruntergeladen") for h in inhalt.hinweise))
                 zeile = self.liste.insert("", "end")
                 if self.abgeleitet and inhalt.text:  # gelesen wurde noch ohne den Ehegatten
                     erkennen.mensch_pruefen(inhalt, self.m)
@@ -580,6 +596,7 @@ class Fenster(ttk.Window):
                 self.status.set("Es geht seit einigen Minuten nicht weiter. Der letzte Schritt steht im Fehlerbericht.")
         else:
             self.gemeldet = False
+        self.zeiten.set(self.uhr.text())
         self.after(200, self.abholen)
 
     def mandant_waehlen(self, auftraege: queue.Queue, funde: list[dict]) -> None:

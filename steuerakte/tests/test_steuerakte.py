@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from steuerakte import ablage, erkennen, gelernt, kategorien, schrift
+from steuerakte import ablage, erkennen, gelernt, kategorien, schrift, zeit
 from steuerakte.mandant import Mandant, alle, aus_titel, speichern
 
 M = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"], ["ING Depot 4711", "Sparkasse Musterstadt"], ["Beispielweg 7"])
@@ -127,6 +127,12 @@ def test_fenster_aendern(monkeypatch, tmp_path):
             d["wechsel"]()
 
         assert not d["wer"].grid_info()
+        f.post.put(("anzahl", 2))
+        f.post.put(("datei", None))
+        f.abholen()
+        assert "Aktuelle Datei: 0 s" in f.zeiten.get() and "Gesamtzeit: 0 s" in f.zeiten.get()
+        f.schalten(False)
+        assert f.uhr.ende is not None
         waehle("kind_betreuung")
         assert d["frage"].cget("text") == "Für welches Kind?" and list(d["wer"].cget("values")) == ["Lena", "Paul"] and d["wer"].get() == ""
         d["fertig"]()
@@ -172,6 +178,28 @@ def test_fenster_aendern(monkeypatch, tmp_path):
         assert not f.eintraege[beleg("7.pdf", "Familie Mustermann")[1]]["geprueft"]
     finally:
         f.destroy()
+
+
+def test_zeitanzeige():
+    t = [100.0]
+    u = zeit.Uhr(lambda: t[0])
+
+    def weiter(s):
+        t[0] += s
+
+    assert u.text() == ""
+    u.start()
+    for sekunden, zaehlt in ((60, True), (5, False), (120, True)):  # die mittlere ließ sich nicht herunterladen
+        u.neue_datei()
+        weiter(sekunden)
+        u.datei_fertig(zaehlt)
+    u.neue_datei()
+    weiter(7)
+    assert u.text().split("      ") == ["Aktuelle Datei: 7 s", "Durchschnitt pro Datei: 1:30 min", "Gesamtzeit: 3:12 min"]
+    u.stopp()
+    weiter(500)
+    assert u.text().split("      ") == ["Aktuelle Datei: –", "Durchschnitt pro Datei: 1:30 min", "Gesamtzeit: 3:12 min"]
+    assert zeit.dauer(3725) == "1:02:05 h"
 
 
 def test_vorschlag_aus_beleg():
