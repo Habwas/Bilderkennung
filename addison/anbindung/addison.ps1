@@ -231,11 +231,14 @@ function Connect-Rconnect {
         }
         if (-not $offen) { Step 'Close' { Invoke-Addison $bo 'Close' }.GetNewClosure() | Out-Null; return $null }
     }
-    return @{ lib = $lib; bo = $bo }
+    # Ohne diesen Kontext lehnt rconnect jeden Zugriff ab. Er sammelt die geladenen Objekte dieses Vorgangs, bis UnLock sie freigibt.
+    $kontext = Step 'Kontext anlegen' { , $lib.Lock() }.GetNewClosure() -Klar
+    return @{ lib = $lib; bo = $bo; kontext = $kontext }
 }
 
 function Close-Rconnect($Verbindung) {
     $lib = $Verbindung.lib; $bo = $Verbindung.bo
+    if ($null -ne $Verbindung.kontext) { Step 'Kontext freigeben' { $lib.UnLock() }.GetNewClosure() -Klar | Out-Null }
     if ($null -eq $bo) { Step 'Close' { $lib.Close() }.GetNewClosure() -Klar | Out-Null }
     else { Step 'Close' { Invoke-Addison $bo 'Close' }.GetNewClosure() | Out-Null }
 }

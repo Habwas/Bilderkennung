@@ -12,7 +12,8 @@ namespace RConnect.Definitions {
     public interface IKind { IKontakt Kontakt { get; set; } }
     public interface IMandantenDaten { List<IKind> GetKinder(); IKontakt GetKontaktInterface(Enums.KontaktType t); List<Bankverbindung> Bankverbindungen { get; } }
     public interface IMandant { uint MandantNr { get; } IMandantenDaten GetMandantenInterface(DateTime? d); }
-    public interface IBOLibrary { bool IsOpen(); bool Close(); IMandant GetMandant(uint nr, bool kanzlei); IMandant GetMandant(uint nr, MandantLoadContext c); IMandanten GetMandanten(bool k); IPortalNachrichtenVerwaltung GetPortalNachrichtenVerwaltung(); }
+    public interface IContext { }
+    public interface IBOLibrary { IContext Lock(); void UnLock(); bool IsOpen(); bool Close(); IMandant GetMandant(uint nr, bool kanzlei); IMandant GetMandant(uint nr, MandantLoadContext c); IMandanten GetMandanten(bool k); IPortalNachrichtenVerwaltung GetPortalNachrichtenVerwaltung(); }
     public interface IMandanten : IEnumerable<IMandant> { uint Count { get; } }
     public interface IPortalNachricht { void Update(bool v); string Beschreibung { get; } DateTime Empfangen { get; } bool IsVerarbeitet { get; } string Datei { get; } }
     public interface IPortalNachrichtDaten : IPortalNachricht { string Typ { get; } string Notiz { get; } string Referenz { get; } Guid? Id { get; } string Sachgebiet { get; } }
@@ -39,13 +40,17 @@ namespace RConnect.Definitions {
         public IKontaktPerson PersonDaten { get { return this; } } public IKontakt Kontakt { get { return this; } set { } }
         public List<Bankverbindung> Bankverbindungen { get { return new List<Bankverbindung> { Lib.Bank("DKB") }; } }
     }
+    class Kontext : IContext { }
     class Lib : IBOLibrary, IMandant, IMandantenDaten {
+        bool kontext;
+        public IContext Lock() { kontext = true; return new Kontext(); } public void UnLock() { if (!kontext) throw new Exception("ohne Lock"); kontext = false; }
+        void Pruefen() { if (!kontext) throw new Exception("Kein Kontext angelegt!!."); }
         public uint MandantNr { get { return 10023; } }
-        public IMandanten GetMandanten(bool k) { var a = new Alle(); foreach (uint n in new uint[] { 10044, 10023, 10050 }) a.Add(new M { MandantNr = n }); return a; }
-        public IPortalNachrichtenVerwaltung GetPortalNachrichtenVerwaltung() { return new Post(); }
+        public IMandanten GetMandanten(bool k) { Pruefen(); var a = new Alle(); foreach (uint n in new uint[] { 10044, 10023, 10050 }) a.Add(new M { MandantNr = n }); return a; }
+        public IPortalNachrichtenVerwaltung GetPortalNachrichtenVerwaltung() { Pruefen(); return new Post(); }
         internal static Bankverbindung Bank(string n) { return new Bankverbindung { Bankbezeichnung = n, IBAN = "DE12345678901234567890", Kontoinhaber = Enums.Kontoinhaber.Beide }; }
-        public bool IsOpen() { return true; } public bool Close() { return true; }
-        public IMandant GetMandant(uint nr, bool k) { return this; } public IMandant GetMandant(uint nr, MandantLoadContext c) { return this; }
+        public bool IsOpen() { return true; } public bool Close() { if (kontext) throw new Exception("Kontext noch offen"); return true; }
+        public IMandant GetMandant(uint nr, bool k) { Pruefen(); return this; } public IMandant GetMandant(uint nr, MandantLoadContext c) { return this; }
         public IMandantenDaten GetMandantenInterface(DateTime? d) { return this; }
         public List<IKind> GetKinder() { return new List<IKind> { new Mensch { Name = "Mustermann", Vorname = "Paul" }, new Mensch { Name = "Mustermann", Vorname = "Lena" } }; }
         public IKontakt GetKontaktInterface(Enums.KontaktType t) { return new Mensch(); }
