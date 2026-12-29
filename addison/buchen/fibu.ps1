@@ -28,7 +28,7 @@ $script:Halten = @()
 $script:Kultur = [Globalization.CultureInfo]::InvariantCulture
 
 # Alle Befehle, die dieses Programm an ADDISON schicken darf
-$script:Lesen = 'Connect', 'Close', 'IsOpen', 'GetMandant', 'm_Name', 'AttachMandantenNr', 'SearchFibuWJ', 'm_Beginn', 'm_Ende',
+$script:Lesen = 'Connect', 'Close', 'IsOpen', 'GetMandant', 'm_Name', 'AttachMandantenNr', 'SearchFibuWJ', 'GetWJDate', 'GetWJPos', 'GetLastWJ', 'GetFibuProject', 'm_Beginn', 'm_Ende',
     'm_Kontenrahmen', 'm_Sachkonten', 'm_Kreditorkonten', 'm_Debitorkonten', 'GetFirst', 'GetNext', 'm_KontoNr', 'm_SteuerSL', 'm_Gesperrt',
     'HasBuchungen', 'CreateSteuerSlContainer', 'm_Nummer', 'm_Bezeichnung', 'm_ProzentSatz', 'm_SteuerartText', 'LoadBuchungen', 'Seek',
     'm_Gegenkonto', 'm_Betrag', 'm_BelegNr', 'm_BelegDatum', 'm_Buchungstext', 'm_IsABBuchung', 'IsStornoBuchung',
@@ -77,6 +77,34 @@ function Write-Json($Daten) {
     [IO.File]::WriteAllText($Ziel, (ConvertTo-Json $Daten -Depth 6 -Compress), (New-Object Text.UTF8Encoding $false))
 }
 
+function Get-Spanne($wj) {
+    # Beginn und Ende, oder nichts, wenn ADDISON ein leeres Jahr geliefert hat
+    if ($null -eq $wj) { return $null }
+    try { $a = [datetime](Invoke-Com $wj 'm_Beginn'); $b = [datetime](Invoke-Com $wj 'm_Ende') } catch { return $null }
+    if ($a.Year -lt 1950 -or $b -lt $a) { return $null }
+    return @{ von = $a.Date; bis = $b.Date; text = "$($a.ToString('dd.MM.yyyy')) bis $($b.ToString('dd.MM.yyyy'))" }
+}
+
+function Find-Jahr($p, [datetime]$Am) {
+    # Mehrere Wege, denn SearchFibuWJ findet am echten ADDISON nicht immer etwas. Es gilt nur ein Jahr, in dem der Tag liegt.
+    $wege = [ordered]@{ 'SearchFibuWJ' = @([int]$Am.Month, [int]$Am.Year); 'GetWJDate' = @($Am); 'GetLastWJ' = @() }
+    $da = @{}
+    foreach ($weg in $wege.Keys) {
+        try { $wj = Invoke-Com $p $weg $wege[$weg] } catch { Write-Schritt "$weg geht nicht: 0x$('{0:X8}' -f $_.Exception.HResult)"; continue }
+        $s = Get-Spanne $wj
+        Write-Schritt "$weg findet $(if ($s) { $s.text } elseif ($null -eq $wj) { 'nichts' } else { 'ein Jahr ohne Daten' })"
+        if ($s) { $da[$s.von] = $s.text; if ($Am.Date -ge $s.von -and $Am.Date -le $s.bis) { return @{ wj = $wj; da = $da } } }
+    }
+    foreach ($i in 0..60) {  # ob ab 0 oder ab 1 gezählt wird, ist nicht beschrieben
+        try { $wj = Invoke-Com $p 'GetWJPos' @([int]$i) } catch { $wj = $null }
+        $s = Get-Spanne $wj
+        if (-not $s) { if ($i -ge 1) { break } else { continue } }
+        $da[$s.von] = $s.text
+        if ($Am.Date -ge $s.von -and $Am.Date -le $s.bis) { Write-Schritt "GetWJPos findet $($s.text)"; return @{ wj = $wj; da = $da } }
+    }
+    return @{ wj = $null; da = $da }
+}
+
 function Open-Jahr($bo, [datetime]$Am) {
     Write-Schritt 'Mandant öffnen'
     $m = Invoke-Com $bo 'GetMandant' @($Mandant)
@@ -84,8 +112,14 @@ function Open-Jahr($bo, [datetime]$Am) {
     $p = New-Com 'Afibu.AddFibuProjectImp'
     [void](Invoke-Com $p 'AttachMandantenNr' @($Mandant))
     Write-Schritt 'Wirtschaftsjahr öffnen'
-    $wj = Invoke-Com $p 'SearchFibuWJ' @([int]$Am.Month, [int]$Am.Year)
-    if ($null -eq $wj) { throw "Für $($Am.ToString('MM/yyyy')) gibt es bei diesem Mandanten kein Wirtschaftsjahr in der Finanzbuchhaltung." }
+    $f = Find-Jahr $p $Am; $wj = $f.wj
+    if ($null -eq $wj) {
+        $grund = "Für $($Am.ToString('MM.yyyy')) gibt es bei diesem Mandanten kein Wirtschaftsjahr in der Finanzbuchhaltung."
+        if ($f.da.Count) { throw "$grund Vorhanden: $((@($f.da.Keys | Sort-Object -Descending | Select-Object -First 5 | ForEach-Object { $f.da[$_] })) -join ', '). Bitte oben einen Tag aus einem dieser Jahre eingeben oder das neue Jahr in ADDISON anlegen." }
+        $leer = $false
+        try { $leer = $null -eq (Invoke-Com $m 'GetFibuProject') } catch { }
+        throw "$grund $(if ($leer) { 'Er hat in ADDISON gar keine Finanzbuchhaltung.' } else { 'ADDISON nennt auch kein anderes Jahr.' })"
+    }
     $script:Halten += , @($m, $p)  # sonst räumt .NET das Projekt weg, während seine Konten noch gelesen werden
     return @{ mandant = $m; wj = $wj }
 }

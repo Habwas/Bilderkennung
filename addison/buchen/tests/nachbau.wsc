@@ -16,7 +16,7 @@ function Fuellen(x) { a = x; } function get_GetFirst() { n = 0; return a[0]; } f
 ]]></script>
 </component>
 <component id="AddFibuProjectImp">
-<public><method name="AttachMandantenNr"><parameter name="nr"/></method><property name="SearchFibuWJ"><get/><parameter name="m"/><parameter name="j"/></property></public>
+<public><method name="AttachMandantenNr"><parameter name="nr"/></method><property name="GetLastWJ"><get/></property><property name="GetWJPos"><get/><parameter name="i"/></property><property name="GetWJDate"><get/><parameter name="d"/></property><property name="SearchFibuWJ"><get/><parameter name="m"/><parameter name="j"/></property></public>
 <script language="JScript"><![CDATA[
 function AttachMandantenNr(nr) { }
 function tag(j, m, t) { return new Date(j, m - 1, t).getVarDate(); }
@@ -29,8 +29,14 @@ function stapel() {
   for (var i = 1; i < z.length; i++) if (z[i]) { var f = z[i].split("|"); b.push({SeekKontierZeile: function (p) { }, m_Konto: f[0], m_Gegenkonto: f[1], m_Betrag: Number(f[2]), m_Steuerbetrag: Number(f[3]), m_Steuerschluessel: "", m_Belegnummer1: f[4]}); }
   return {m_Count: 1, SetFilterOnOffeneBuchStapel: function () { }, Get: function (i) { return i == 0 ? {m_Name: name, AnzahlBuchungen: b.length, GetBuchung: function (j) { return j < b.length ? b[j] : null; }} : null; }};
 }
+function get_GetLastWJ() { return jahr(); }
+function get_GetWJDate(d) { return null; }
+function get_GetWJPos(i) { return i == 0 ? jahr() : i == 1 ? {m_Beginn: tag(2025, 1, 1), m_Ende: tag(2025, 12, 31)} : null; }
 function get_SearchFibuWJ(m, j) {
-  if (j != 2026) return null;
+  if (j != 2026 || new ActiveXObject("WScript.Shell").ExpandEnvironmentStrings("%NACHBAU_SUCHE%") == "leer") return null;
+  return jahr();
+}
+function jahr() {
   return {m_Beginn: tag(2026, 1, 1), m_Ende: tag(2026, 12, 31), m_Kontenrahmen: 3,
     m_Sachkonten: liste([konto("1000", "Kasse", 0, 1), konto("1200", "Bank", 0, 1), konto("3400", "Wareneingang 19% Vorsteuer", 9, 1), konto("4500", "Fahrzeugkosten", 0, 1), konto("4930", "B\u00fcrobedarf", 0, 1), konto("4999", "Unbenutzt", 0, 0), konto("8400", "Erl\u00f6se 19% USt", 3, 1)]),
     m_Kreditorkonten: liste([konto("70010", "Holz M\u00fcller GmbH", 0, 1), konto("70020", "Aral Tankstelle", 0, 1)]),

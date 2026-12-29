@@ -22,7 +22,8 @@ def anonym(text: str) -> str:
     text = " ".join(str(text).split())
     text = re.sub(r"'[^']*'|\"[^\"]*\"|„[^“]*“", "‹…›", text)
     text = re.sub(r"(?i)\b[a-z]:\\.*|\\\\\S.*", "‹Pfad›", text)
-    return re.sub(r"(?<![0-9A-Fa-fx])\d{4,}(?![0-9A-Fa-f])", "‹Nummer›", text)[:800]
+    # Jahre in Datumsangaben wie 12.2026 bleiben lesbar
+    return re.sub(r"(?<![0-9A-Fa-fx])(?<!\d\.)\d{4,}(?![0-9A-Fa-f])", "‹Nummer›", text)[:800]
 
 
 def schritt(text: str) -> None:

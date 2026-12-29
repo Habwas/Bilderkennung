@@ -301,13 +301,22 @@ def test_protokoll_ohne_namen(tmp_path):
 def test_unbekannter_mandant(mandant):
     with pytest.raises(addison.AddisonFehler, match="nicht gefunden"):
         addison.lesen(5, HEUTE)
-    with pytest.raises(addison.AddisonFehler, match="kein Wirtschaftsjahr"):
+    with pytest.raises(addison.AddisonFehler, match="kein Wirtschaftsjahr.*Vorhanden: 01.01.2026 bis 31.12.2026, 01.01.2025 bis 31.12.2025"):
         addison.lesen(10023, date(2020, 1, 1))
     text = protokoll.DATEI.read_text("utf-8-sig")
     assert "ADDISON: Angemeldet" in text and "Sachkonten lesen" in text and "Rückgabe 1" in text and not re.search("(?i)muster|10023", text)
     leer = mandant.belege.parent / "leer"
     leer.mkdir()
     assert "keine Belege" in mandant.ordner_lesen(leer, None)[0]
+
+
+def test_unbekannter_suchweg(mandant, monkeypatch):
+    """Am echten ADDISON fand SearchFibuWJ nichts (29.12.2026)."""
+    monkeypatch.setenv("NACHBAU_SUCHE", "leer")
+    assert addison.lesen(10023, HEUTE)["beginn"] == "2026-01-01"
+    text = protokoll.DATEI.read_text("utf-8-sig")
+    assert "SearchFibuWJ findet nichts" in text and "GetLastWJ findet 01.01.2026 bis 31.12.2026" in text
+    assert protokoll.anonym("Für 12.2026 bei 10023") == "Für 12.2026 bei ‹Nummer›"
 
 
 def test_bericht_ohne_namen(mandant, tmp_path):
@@ -317,7 +326,9 @@ def test_bericht_ohne_namen(mandant, tmp_path):
                         "-Tag", "2026-12-01", "-Ziel", str(ziel), "-Nachbau", addison.NACHBAU], capture_output=True, encoding="utf-8", errors="replace")
     text = ziel.read_text("utf-8-sig")
     assert r.returncode == 0 and "FEHLER" not in text and "7 Stück, bebucht 6" in text, r.stdout + r.stderr
-    assert not re.search(r"(?i)muster|müller|aral|10023|70010|119", text)
+    assert all(f"{z} ... " in text for z in ("Beginn und Ende", "Sachkonten", "Kreditoren", "Debitoren")), text
+    ohne_zeiten = re.sub(r"\[\d+ ms\]", "", text)  # sonst gilt „[119 ms]“ als Betrag
+    assert not re.search(r"(?i)muster|müller|aral|10023|70010|119", ohne_zeiten)
 
 
 def test_nur_buchen_schreibt():
