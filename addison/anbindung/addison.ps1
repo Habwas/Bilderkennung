@@ -3,16 +3,21 @@ Verbindung zu ADDISON über "ADDISON Connect". Liest nur, ändert nichts in ADDI
 
   -Mandant 10023          gibt den Mandanten als JSON aus (Name, Ehegatte, Kinder, Konten) - für andere Programme
   -Mandant 10023 -Test    probiert jeden Lesebefehl einzeln und schreibt Testergebnis.txt ohne Namen und Nummern
+  -Mandant 10023 -Voll    zweiter Test, hängt an Testergebnis.txt an: Kinder und Konten über ADDISONs eigenen Baustein
+                          rconnect.dll. Der ist nicht für Fremde beschrieben, kennt aber mehr als ADDISON Connect.
 
 Muss in der 32-Bit-PowerShell laufen; Test-starten.bat sorgt dafür.
 #>
 param(
     [int]$Mandant = 0,
     [switch]$Test,
+    [switch]$Voll,
     [string]$Ziel = (Join-Path $PSScriptRoot 'Testergebnis.txt'),
-    [string]$Nachbau = ''   # nur für die Tests: Skriptdatei, die ADDISON nachahmt
+    [string]$Nachbau = '',  # nur für die Tests: Skriptdatei, die ADDISON nachahmt
+    [string]$Zmis = ''      # Programmordner von ADDISON; ohne Angabe aus der Registry
 )
 $ErrorActionPreference = 'Stop'
+if ($Voll) { $Test = $true }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 
 # Die einzigen Befehle, die dieses Programm an ADDISON schickt. Alle lesen nur, außer Connect/Close (An- und Abmelden).
@@ -135,11 +140,106 @@ function Read-Mandant($bo, [int]$Nr) {
     return [pscustomobject]$e
 }
 
+# --- Zweiter Weg: rconnect.dll ---
+
+function Get-Feld([string]$Typ, $Objekt, [string]$Feld) {
+    # Über die Schnittstelle statt mit Punkt: PowerShell kommt mit "Kontoinhaber" neben "KontoInhaber" nicht zurecht
+    $t = $script:Definitionen.GetType("RConnect.Definitions.$Typ", $true)
+    , $t.GetProperty($Feld).GetValue($Objekt, $null)
+}
+
+function Import-Rconnect {
+    $wo = $Zmis
+    if (-not $wo) { $wo = (Get-ItemProperty 'HKLM:\SOFTWARE\ADDISON\Setup\Destinations').ZMIS }
+    if (-not $wo) { throw 'Der Programmordner von ADDISON steht nicht in der Registry.' }
+    Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Reflection; using System.Runtime.InteropServices;
+public static class Bausteine {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetDllDirectory(string pfad);
+    static string[] ordner;
+    public static void Suchen(string zmis) {
+        ordner = new[] { zmis, Path.Combine(zmis, "assemblies") };
+        SetDllDirectory(zmis);
+        AppDomain.CurrentDomain.AssemblyResolve += delegate(object s, ResolveEventArgs a) {
+            string name = new AssemblyName(a.Name).Name;
+            if (name.EndsWith(".resources")) return null;
+            foreach (Assembly da in AppDomain.CurrentDomain.GetAssemblies())
+                if (string.Equals(da.GetName().Name, name, StringComparison.OrdinalIgnoreCase)) return da;
+            foreach (string o in ordner) { string d = Path.Combine(o, name + ".dll"); if (File.Exists(d)) return Assembly.UnsafeLoadFrom(d); }
+            return null;
+        };
+    }
+    public static Assembly Laden(string zmis) { return Assembly.UnsafeLoadFrom(Path.Combine(zmis, "assemblies", "rconnect.definitions.dll")); }
+}
+'@
+    [Bausteine]::Suchen($wo)
+    $script:Definitionen = [Bausteine]::Laden($wo)
+    return "$($script:Definitionen.GetName().Version)"
+}
+
+function Open-Rconnect {
+    # Die Fassung ohne Angaben: normale Anmeldung mit den Rechten des Benutzers
+    $t = $script:Definitionen.GetType('RConnect.Definitions.ResourceConnection', $true)
+    return , $t.GetMethod('ConnectToLibrary', [Type[]]@()).Invoke($null, @())
+}
+
+function Show-Konten($Liste, [string]$Wer) {
+    $i = 0
+    foreach ($b in $Liste) {
+        $i++
+        foreach ($f in 'Bankbezeichnung', 'IBAN', 'Konto') { Step "  $Wer Konto $i $f" { Get-Feld 'Bankverbindung' $b $f }.GetNewClosure() | Out-Null }
+        foreach ($f in 'Kontoinhaber', 'Privat') { Step "  $Wer Konto $i $f" { Get-Feld 'Bankverbindung' $b $f }.GetNewClosure() -Klar | Out-Null }
+    }
+    Write-Ergebnis "$Wer Konten gesamt: $i"
+}
+
+function Test-Rconnect([int]$Nr) {
+    if (-not (Step 'rconnect laden' { Import-Rconnect } -Klar)) { return $false }
+    $lib = Step 'ConnectToLibrary' { Open-Rconnect }
+    $offen = $null -ne $lib -and (Step 'IsOpen' { $lib.IsOpen() }.GetNewClosure() -Klar)
+    if (-not $offen) {
+        Write-Ergebnis 'Noch einmal, vorher über ADDISON Connect angemeldet:'
+        if ($null -eq (Step 'Connect' { Connect-Addison })) { return $false }
+        $lib = Step 'ConnectToLibrary' { Open-Rconnect }
+        $offen = $null -ne $lib -and (Step 'IsOpen' { $lib.IsOpen() }.GetNewClosure() -Klar)
+        if (-not $offen) { return $false }
+    }
+    try {
+        $m = Step 'GetMandant' { $lib.GetMandant([uint32]$Nr, $false) }.GetNewClosure() -Klar
+        if ($null -eq $m) { return $false }
+        $d = Step 'GetMandantenInterface' { $m.GetMandantenInterface([Nullable[DateTime]](Get-Date)) }.GetNewClosure() -Klar
+        if ($null -eq $d) { return $false }
+        $i = 0
+        $kinder = Step 'GetKinder' { , $d.GetKinder() }.GetNewClosure() -Klar
+        foreach ($k in $kinder) {
+            $i++
+            $kontakt = Step "  Kind $i Kontakt" { Get-Feld 'IKind' $k 'Kontakt' }.GetNewClosure() -Klar
+            if ($null -eq $kontakt) { continue }
+            foreach ($f in 'Name', 'Name2') { Step "  Kind $i $f" { Get-Feld 'IKontakt' $kontakt $f }.GetNewClosure() | Out-Null }
+            $person = Step "  Kind $i PersonDaten" { Get-Feld 'IKontakt' $kontakt 'PersonDaten' }.GetNewClosure() -Klar
+            if ($null -eq $person) { continue }
+            foreach ($f in 'Vorname', 'Name') { Step "  Kind $i Person $f" { Get-Feld 'IKontaktPerson' $person $f }.GetNewClosure() | Out-Null }
+        }
+        Write-Ergebnis "Kinder gesamt: $i"
+        Show-Konten (Step 'Bankverbindungen' { Get-Feld 'IMandantenDaten' $d 'Bankverbindungen' }.GetNewClosure() -Klar) 'Mandant'
+        $art = [Enum]::Parse($script:Definitionen.GetType('RConnect.Definitions.Enums+KontaktType', $true), 'Ehegatte')
+        $eheg = Step 'Ehegatte' { $d.GetKontaktInterface($art) }.GetNewClosure() -Klar
+        if ($null -ne $eheg) { Show-Konten (Step '  Bankverbindungen' { Get-Feld 'IKontakt' $eheg 'Bankverbindungen' }.GetNewClosure() -Klar) 'Ehegatte' }
+        return $true
+    } finally { Step 'Close' { $lib.Close() }.GetNewClosure() -Klar | Out-Null }
+}
+
 if ([IntPtr]::Size -ne 4 -and -not $Nachbau) {
     [Console]::Error.WriteLine('Bitte Test-starten.bat benutzen: ADDISON Connect braucht die 32-Bit-PowerShell.'); exit 2
 }
 if ($Mandant -le 0) { [Console]::Error.WriteLine('Bitte eine Mandantennummer angeben.'); exit 2 }
 
+if ($Voll) {
+    Write-Ergebnis "`r`nZweiter Test: rconnect (W1, W2 ... zählen hier neu)"
+    $gut = Test-Rconnect $Mandant
+    Write-Ergebnis $(if ($gut) { 'FERTIG: rconnect gelesen.' } else { 'FERTIG: rconnect hat noch nicht geklappt.' })
+    exit $(if ($gut) { 0 } else { 1 })
+}
 if ($Test) {
     [IO.File]::WriteAllText($Ziel, "ADDISON-Verbindungstest`r`nNamen stehen als W1, W2 ... da, gleiche Wörter haben die gleiche Nummer.`r`n`r`n", (New-Object Text.UTF8Encoding $true))
     Write-Ergebnis "PowerShell $($PSVersionTable.PSVersion), $([IntPtr]::Size * 8) Bit"

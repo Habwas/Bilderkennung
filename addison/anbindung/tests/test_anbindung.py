@@ -49,8 +49,23 @@ def test_ohne_addison(tmp_path):
     assert r.returncode == 1 and "Connect ... FEHLER" in ziel.read_text("utf-8-sig")
 
 
+def test_rconnect(tmp_path):
+    (tmp_path / "zmis/assemblies").mkdir(parents=True)
+    csc = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
+    subprocess.run([str(csc), "/nologo", "/target:library", f"/out:{tmp_path / 'zmis/assemblies/rconnect.definitions.dll'}", str(HIER / "rconnect.cs")],
+                   check=True, capture_output=True)
+    ziel = tmp_path / "t.txt"
+    r = lauf("-Mandant", "10023", "-Voll", "-Zmis", str(tmp_path / "zmis"), "-Ziel", str(ziel))
+    text = ziel.read_text("utf-8-sig")
+    assert r.returncode == 0 and "FEHLER" not in text, r.stdout + r.stderr
+    assert "Kinder gesamt: 2" in text and "Mandant Konten gesamt: 2" in text and "Ehegatte Konten gesamt: 1" in text
+    assert "Kontoinhaber ... OK  Beide" in text
+    assert not re.search(r"(?i)muster|paul|lena|zwickau|dkb|10023|DE\d", text)
+
+
 def test_nur_lesebefehle():
     quelle = (HIER.parent / "addison.ps1").read_text("utf-8-sig")
+    assert "SetValue" not in quelle and "DisabledAuthentication" not in quelle
     assert "SetProperty" not in quelle and quelle.count("InvokeMember") == 1
     erlaubt = re.findall(r"'(\w+)'", quelle.split("$script:Erlaubt =")[1].split("function")[0])
     assert not [b for b in erlaubt if re.match(r"(?i)set|import|begin|end|lock|create|append|delete|execute|start|add", b)]
