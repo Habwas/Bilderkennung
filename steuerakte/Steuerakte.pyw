@@ -87,7 +87,7 @@ class Fenster(ttk.Window):
         ttk.Button(unten, text="Markierte sind geprüft", command=self.bestaetigen).pack(side="left")
         self.ablegen_knopf = ttk.Button(unten, text="Kopien ablegen …", command=self.ablegen)
         self.ablegen_knopf.pack(side="right")
-        self.probe = tk.BooleanVar(value=True)
+        self.probe = tk.BooleanVar(value=False)
         self.einsortieren_knopf = ttk.Button(unten, text="In ADDISON einsortieren", command=self.einsortieren, state="disabled", bootstyle="success")
         self.einsortieren_knopf.pack(side="right", padx=6)
         ttk.Checkbutton(unten, text="Zur Probe nur 1 Beleg", variable=self.probe).pack(side="right", padx=6)
