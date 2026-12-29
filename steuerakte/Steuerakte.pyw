@@ -49,6 +49,7 @@ class Fenster(ttk.Window):
         super().__init__(title="Steuerakte sortieren", themename="flatly", size=(1200, 680), minsize=(850, 450))
         self.post: queue.Queue = queue.Queue()
         self.personen: dict[str, str] = {}  # gelesener Name -> "" oder "ehegatte", nur für diese Liste
+        self.abgeleitet = ""  # Ehegatte aus den Lohnbescheinigungen, nur für diese Liste und nie gespeichert
         self.stopp = threading.Event()
         self.laeuft = False
         self.eintraege: dict[str, dict] = {}  # Zeile -> {"v": Vorschlag, "name": str, "geprueft": bool}
@@ -63,6 +64,8 @@ class Fenster(ttk.Window):
         ttk.Label(oben, text="oder Mandant:").pack(side="left", padx=(10, 0))
         self.wahl = ttk.Combobox(oben, state="readonly", width=30)
         self.wahl.pack(side="left", padx=6)
+        self.paar = tk.StringVar()
+        ttk.Label(oben, textvariable=self.paar, bootstyle="secondary").pack(side="right")
         self.gemeldet = False
         self.portal_belege: queue.Queue | None = None  # Aufträge an den Browser, solange er offen ist
         start = ttk.Frame(self, padding=(10, 0, 10, 6))
@@ -109,6 +112,7 @@ class Fenster(ttk.Window):
         rolle.pack(side="right", fill="y")
         self.liste.pack(fill="both", expand=True)
         self.liste.tag_configure("pruefen", background="#fff0c2", foreground="#000000")
+        self.liste.tag_configure("fehler", background="#f8c9c4", foreground="#000000")
         self.liste.bind("<Double-1>", lambda e: self.aendern() if self.liste.identify_row(e.y) else None)
 
         self.mandanten_laden()
@@ -183,6 +187,8 @@ class Fenster(ttk.Window):
         self.liste.delete(*self.liste.get_children())
         self.eintraege.clear()
         self.gelesen_fuer, self.m, self.personen = m.name or "Ohne Mandant", m, {}
+        self.abgeleitet = ""
+        self.paar.set("")
         self.stopp.clear()
         self.schalten(True)
         self.balken.configure(maximum=len(dateien), value=0)
@@ -227,6 +233,8 @@ class Fenster(ttk.Window):
         self.liste.delete(*self.liste.get_children())
         self.eintraege.clear()
         self.gelesen_fuer, self.m, self.personen = m.name or "Ohne Mandant", m, {}
+        self.abgeleitet = ""
+        self.paar.set("")
         self.stopp.clear()
         self.schalten(True)
         self.portal_belege = queue.Queue()
@@ -544,15 +552,18 @@ class Fenster(ttk.Window):
                 self.balken.step(0.999)
             elif art == "misslungen":
                 zeile, name, grund = inhalt
-                self.eintraege[zeile].update(portal=name, geprueft=False)
+                self.eintraege[zeile].update(portal=name, geprueft=False, hand=True)
                 self.eintraege[zeile]["v"].hinweise.append(grund)
                 self.zeigen(zeile)
             elif art == "vorschlag":
                 inhalt, name = inhalt if isinstance(inhalt, tuple) else (inhalt, None)
                 zeile = self.liste.insert("", "end")
+                if self.abgeleitet and inhalt.text:  # gelesen wurde noch ohne den Ehegatten
+                    erkennen.mensch_pruefen(inhalt, self.m)
                 self.schon_beantwortet(inhalt)
                 self.eintraege[zeile] = {"v": inhalt, "name": ablage.dateiname(inhalt, name or ""), "geprueft": inhalt.sicher, "portal": name}
                 self.zeigen(zeile)
+                self.ehegatte_ableiten()
                 self.balken.step(0.999)
             else:
                 self.status.set(inhalt)
@@ -607,10 +618,26 @@ class Fenster(ttk.Window):
         erkennen.wessen_klar(v, wer)
         return True
 
+    def ehegatte_ableiten(self) -> None:
+        """Nach jedem Beleg neu: Taucht in den Lohnbescheinigungen noch ein Name auf, gilt die Zuordnung auch rückwirkend nicht mehr."""
+        ohne = replace(self.m, ehegatte="") if self.abgeleitet else self.m
+        gefunden = erkennen.ehegatte_finden(ohne, [e["v"] for e in self.eintraege.values()], lambda person: self.personen.get(erkennen.normal(person)) == "")
+        if gefunden == self.abgeleitet:
+            return
+        self.abgeleitet, self.m = gefunden, replace(ohne, ehegatte=gefunden)
+        self.paar.set(f"Ehegatte laut Lohnbescheinigung: {gefunden}" if gefunden else "")
+        for zeile, e in self.eintraege.items():
+            if e.get("hand") or e.get("erledigt") or not e["v"].text:  # was ein Mensch entschieden hat, bleibt
+                continue
+            erkennen.mensch_pruefen(e["v"], self.m)
+            self.schon_beantwortet(e["v"])
+            e["geprueft"] = e["v"].sicher
+            self.zeigen(zeile)
+
     def zeigen(self, zeile: str) -> None:
         e = self.eintraege[zeile]
         v = e["v"]
-        self.liste.item(zeile, tags=() if e["geprueft"] else ("pruefen",), values=(
+        self.liste.item(zeile, tags=() if e["geprueft"] else ("fehler",) if any(h.startswith(erkennen.FEHLER) for h in v.hinweise) else ("pruefen",), values=(
             e.get("portal") or v.datei.name, e["name"], " / ".join(ablage.zielordner(v)),
             "✓ einsortiert" if e.get("erledigt") else "" if e["geprueft"] else "; ".join(v.hinweise)))
 
@@ -634,11 +661,11 @@ class Fenster(ttk.Window):
             if ablage.zielordner(self.eintraege[zeile]["v"]) == (ablage.PRUEFEN,):
                 offen += 1
                 continue
-            self.eintraege[zeile]["geprueft"] = True
+            self.eintraege[zeile].update(geprueft=True, hand=True)
             self.lernen(self.eintraege[zeile]["v"])
             self.zeigen(zeile)
         if offen:
-            messagebox.showinfo("Geprüft", f"Bei {offen} Datei(en) fehlt noch der Bereich. Bitte über „Ändern“ wählen.")
+            messagebox.showinfo("Geprüft", f"Bei {offen} Datei(en) fehlt noch der Bereich oder das Konto, Kind oder Objekt. Bitte über „Ändern“ wählen.")
 
     @staticmethod
     def ist_excel(e: dict) -> bool:
@@ -734,7 +761,7 @@ class Fenster(ttk.Window):
                 self.personen[erkennen.normal(v.gelesen["person"])] = moeglich[gehoert]
                 andere = [z for z, x in self.eintraege.items() if z != zeile and not x["geprueft"] and self.schon_beantwortet(x["v"])]
             v.kategorie, v.wer = k.schluessel, moeglich.get(gehoert, gehoert if k.je and k.je != "person" else "")
-            e.update(name=ablage.sauber(name.get()), geprueft=True)
+            e.update(name=ablage.sauber(name.get()), geprueft=True, hand=True)
             self.lernen(v)
             self.zeigen(zeile)
             for z in andere:  # dieselbe Frage nicht bei jedem Beleg wieder stellen
@@ -742,6 +769,7 @@ class Fenster(ttk.Window):
                 self.zeigen(z)
             if andere:
                 self.status.set(f"Auch bei {len(andere)} weiteren Belegen von „{v.gelesen['person']}“ übernommen.")
+            self.ehegatte_ableiten()
             f.destroy()
 
         self.felder = {"bereich": bereich, "wer": wer, "frage": frage, "hinweis": hinweis, "wechsel": gewechselt, "fertig": uebernehmen}  # für den Test

@@ -62,7 +62,7 @@ def test_kind_konto_person():
     beide = deuten("DRK Lena und Paul", bereich="kind_betreuung")
     assert beide.wer == "" and ablage.zielordner(beide) == (ablage.PRUEFEN,)
     assert deuten("ING Nr. 80 0123 4711", bereich="kapital_ertraege").wer == "ING Depot 4711"
-    assert deuten("ING Nr. 80 0123 4712", bereich="kapital_ertraege").wer == ""
+    assert deuten("ING Nr. 80 0123 4712", bereich="kapital_ertraege").wer == "ING Depot 4711"  # nur ein Konto bei der ING
     assert deuten("DRK Erika Mustermann", bereich="arbeit_einnahmen").wer == "ehegatte"
     assert any(h.startswith(erkennen.WESSEN) for h in deuten("DRK Familie Mustermann", bereich="arbeit_einnahmen").hinweise)
 
@@ -197,7 +197,16 @@ def test_bank_zuordnen():
     assert wer(["ING 4711", "ING 4712"], "ING", "ING 800 4712") == ("ING 4712", True)
     assert wer(["ING Depot 4711", "DKB"], "ING-DiBa AG") == ("ING Depot 4711", True)
     assert wer(["ING 4711", "ING 4712"], "ING")[1] is False
-    assert wer(["ING 4711"], "ING", "ING 800 9999")[1] is False  # anderes Konto derselben Bank
+    assert wer(["ING 4711", "DKB"], "ING", "ING 800 9999") == ("ING 4711", True)  # nur ein Konto bei dieser Bank
+    assert wer(["Commerzbank", "DKB"], "Commerz Bank AG") == wer(["Commerzbank", "DKB"], "Comerzbank") == ("Commerzbank", True)
+    assert wer(["Volksbank Musterstadt eG", "ING"], "Volksbank Musterstdt") == ("Volksbank Musterstadt eG", True)
+    # Nicht zuzuordnen: Fehler, und es wird auch nichts vorgeschlagen
+    assert wer(["Sparkasse Zwickau"], "Sparkasse Chemnitz") == ("", False)
+    assert wer(["Deutsche Bank", "DKB"], "Deutsche Skatbank") == wer(["Volksbank"], "Volkswagen Bank") == ("", False)
+    assert wer(["Sparkasse Zwickau"], "Commerzbank AG", text="Überweisung Sparkasse Zwickau") == ("", False)
+    m = Mandant("Max Mustermann", konten=["ING 4711", "ING 4712"])
+    a = {"art": "Steuerbescheinigung", "absender": "ING", "bereich": "kapital_ertraege"}
+    assert erkennen.deuten(Path("a.pdf"), a, "ING Max Mustermann", m).hinweise == ["FEHLER: Konto oder Depot nicht eindeutig, im Beleg steht „ING“"]
     assert wer(["Sparkasse Zwickau"], "Commerzbank AG", text="Verrechnungskonto") == ("", False)
     assert wer([], "Commerzbank AG") == ("Commerzbank AG", False)
 
@@ -330,3 +339,57 @@ def test_windows_texterkennung():
     if texte is None:
         pytest.skip("Texterkennung für Deutsch ist hier nicht vorhanden")
     assert texte == ["Rechnungsdatum  17.06.2025", ""]
+
+
+def lohn(person, m, bereich="arbeit_einnahmen", text=""):
+    return erkennen.deuten(Path("a.pdf"), {"art": "Lohnsteuerbescheinigung", "absender": "Muster GmbH", "person": person, "bereich": bereich},
+                           f"Muster GmbH Bescheinigung 2025 {person} {text}", m)
+
+
+def test_ehegatte_aus_lohnbescheinigung():
+    m = Mandant("Max Mustermann", kinder=["Paul"])
+    finden = lambda *namen, **k: erkennen.ehegatte_finden(m, [lohn(n, m) for n in namen], **k)
+    assert finden("Max Mustermann", "Erika Beispiel", "Beispiel Erika") == "Erika Beispiel"
+    assert finden("Max Mustermann") == finden("Familie Beispiel") == finden("Paul Mustermann") == ""
+    assert finden("Erika Beispiel", "Petra Muster") == ""  # mehr als zwei Namen
+    assert finden("Max Mustermam") == finden("Max Beispiel") == ""  # verlesen oder anderer Nachname: kann der Mandant sein
+    assert finden("Erika Beispiel", ist_mandant=lambda p: True) == ""
+    assert erkennen.ehegatte_finden(m, [lohn("Erika Beispiel", m, "spenden")]) == ""  # nur Lohnbescheinigungen zählen
+    assert erkennen.ehegatte_finden(Mandant(), [lohn("Erika Beispiel", Mandant())]) == ""
+
+
+def test_ehegatte_gilt_fuer_die_liste(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    lader = SourceFileLoader("steuerakte_paar", str(Path(__file__).parent.parent / "Steuerakte.pyw"))
+    modul = module_from_spec(spec_from_loader("steuerakte_paar", lader))
+    lader.exec_module(modul)
+    f = modul.Fenster()
+    try:
+        f.withdraw()
+        m = f.m = Mandant("Max Mustermann")
+
+        def dazu(*a, **k):
+            v = lohn(*a, **k)
+            f.post.put(("vorschlag", (v, "a.pdf")))
+            f.abholen()
+            return v, f.liste.get_children()[-1]
+
+        rente, z0 = dazu("Erika Beispiel", m, "rente_gesetzlich")
+        assert rente.hinweise and f.abgeleitet == ""
+        frau, z1 = dazu("Erika Beispiel", m)
+        assert f.m.ehegatte == "Erika Beispiel" and "Erika Beispiel" in f.paar.get()
+        assert (frau.wer, frau.hinweise, rente.wer, rente.hinweise) == ("ehegatte", [], "ehegatte", [])  # auch der frühere Beleg
+        spaeter, z2 = dazu("Erika Beispiel", m, "arbeit_werbungskosten")
+        spende, _ = dazu("", m, "spenden", "für Erika Beispiel")
+        mann, _ = dazu("Max Mustermann", m)
+        assert spaeter.wer == "ehegatte" and spaeter.sicher and spende.sicher and mann.wer == "" and mann.sicher
+        f.liste.selection_set(z2)
+        f.bestaetigen()
+        dazu("Petra Muster", m)  # ein dritter Name: wieder fragen, aber Geprüftes bleibt
+        assert f.m.ehegatte == "" and f.paar.get() == "" and not frau.sicher and not f.eintraege[z1]["geprueft"] and not f.eintraege[z0]["geprueft"]
+        assert f.eintraege[z2]["geprueft"] and spaeter.wer == "ehegatte"
+        assert not alle()  # nichts gespeichert
+    finally:
+        f.destroy()

@@ -13,6 +13,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import httpx
@@ -78,6 +79,7 @@ class Vorschlag:
     ki_bereich: str = ""  # was die KI selbst meinte, bevor Gelerntes galt
     gelesen: dict[str, str] = field(default_factory=dict)  # was im Beleg zu person, kind, konto und objekt steht
     worte: set[str] = field(default_factory=set, repr=False)  # alle Wörter des Belegs, um den bisherigen Namen zu prüfen
+    text: str = field(default="", repr=False)  # nur im Speicher, um die Person neu zuzuordnen, wenn der Ehegatte bekannt wird
 
     @property
     def kassenzettel(self) -> bool:
@@ -212,7 +214,8 @@ def _mensch_da(name: str, text: str) -> bool:
 
 # Verschiedene Schreibweisen derselben Bank; hier weitere ergänzen
 _BANKEN = {"ing diba": "ing", "ing bank": "ing", "deutsche kreditbank": "dkb", "deutsche bank": "deutschebank", "consorsbank": "consors",
-           "comdirect bank": "comdirect", "norddeutsche landesbank": "nordlb", "deutsche postbank": "postbank"}
+           "comdirect bank": "comdirect", "norddeutsche landesbank": "nordlb", "deutsche postbank": "postbank", "consors bank": "consors", "n26": "nsechsundzwanzig"}
+_GANZ = {"deutschebank", "postbank"}  # ohne „bank“ bliebe kein eindeutiger Name übrig
 _KONTOART = {"depot", "wertpapierdepot", "konto", "girokonto", "gemeinschaftskonto", "sparkonto", "sparbuch", "tagesgeld", "tagesgeldkonto", "festgeld",
              "festgeldkonto", "bank", "nr", "nummer", "depotnummer", "kontonummer", "iban", "aktiengesellschaft", "niederlassung", "se", "eg"}
 
@@ -222,11 +225,19 @@ def bankworte(text: str) -> set[str]:
     text = f" {normal(text)} "
     for lang, einheitlich in _BANKEN.items():
         text = text.replace(f" {lang} ", f" {einheitlich} ")
-    return {w for w in _woerter(text) if w not in _KONTOART and not any(c.isdigit() for c in w)}
+    worte = {w for w in _woerter(text) if w not in _KONTOART and not any(c.isdigit() for c in w)}
+    return {w[:-4] if w.endswith("bank") and len(w) > 6 and w not in _GANZ else w for w in worte}  # „Commerz Bank“ = „Commerzbank“
+
+
+def _gleiche_bank(a: set[str], b: set[str]) -> bool:
+    """Alle Wörter des einen Namens stehen im anderen, kleine Schreibfehler zählen nicht. Sparkasse Zwickau ist nicht Sparkasse Chemnitz."""
+    def drin(x: set[str], y: set[str]) -> bool:
+        return all(w in y or len(w) > 4 and any(len(z) > 4 and SequenceMatcher(None, w, z).ratio() > 0.85 for z in y) for w in x)
+    return bool(a and b) and (drin(a, b) or drin(b, a))
 
 
 def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> list[str]:
-    """Zuerst entscheidet die Nummer (auch nur ihr Ende), sonst der Name der Bank."""
+    """Zuerst entscheidet die Nummer (auch nur ihr Ende), sonst der Name der Bank. Mehr als ein Treffer heißt: nicht zuzuordnen."""
     def nummer(x: str) -> str:
         return next((n for n in reversed(re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", x))) if len(n) >= 3), "")
 
@@ -235,14 +246,18 @@ def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> l
     if genau:
         return genau
     im_beleg = [b for b in (bankworte(gelesen), bankworte(absender)) if b]
-    treffer = [x for x in konten if (b := bankworte(x)) and any(b <= da or da <= b for da in im_beleg)]
-    if not treffer:  # die Bank steht nur irgendwo im Text
-        treffer = [x for x in konten if not nummer(x) and (b := bankworte(x)) and b <= bankworte(text)]
-    # Steht im Beleg eine andere Kontonummer als in ADDISON, ist es ein anderes Konto derselben Bank
-    return [x for x in treffer if not (nummer(x) and nummer(gelesen))]
+    # Gibt es bei dieser Bank nur ein Konto, ist es das, auch wenn im Beleg eine andere Nummer steht
+    treffer = [x for x in konten if any(_gleiche_bank(bankworte(x), da) for da in im_beleg)]
+    if not treffer and not re.search(r"bank|sparkasse", normal(f"{absender} {gelesen}")):
+        # Die Bank steht nur irgendwo im Text. Kommt der Beleg von einer anderen Bank, zählt das nicht.
+        treffer = [x for x in konten if (b := bankworte(x)) and b <= bankworte(text)]
+    return treffer
 
 
+FEHLER = "FEHLER:"  # nicht zuzuordnen, bleibt liegen, bis ein Mensch es auswählt
 WESSEN = "Mandant oder Ehegatte?"
+FEHLT = "Name des Mandanten steht nicht im Text"
+LOHN = "arbeit_einnahmen"  # Lohnsteuerbescheinigung, Gehaltsabrechnung
 _ANREDEN = {"familie", "eheleute", "herr", "herrn", "frau"}
 
 
@@ -282,7 +297,40 @@ def zuordnen(k: kategorien.Kategorie, m: Mandant, text: str, gelesen: dict[str, 
     was = {"kind": "Kind", "konto": "Konto oder Depot", "objekt": "Objekt"}[k.je]
     if len(treffer) == 1:
         return treffer[0], ""
-    return "", f"{was} nicht eindeutig" if treffer else f"{was} nicht bekannt"
+    return "", f"{FEHLER} {was} nicht eindeutig" if treffer else f"{FEHLER} {was} nicht zuzuordnen"
+
+
+def mensch_pruefen(v: Vorschlag, m: Mandant) -> None:
+    """Mandant oder Ehegatte, und steht überhaupt einer der beiden im Beleg? Geht auch später noch einmal."""
+    v.hinweise = [h for h in v.hinweise if h != FEHLT and not h.startswith(WESSEN)]
+    k = kategorien.NACH_SCHLUESSEL.get(v.kategorie)
+    if k and k.je == "person":
+        v.wer, hinweis = zuordnen(k, m, v.text, v.gelesen, v.absender)
+        if hinweis:
+            v.hinweise.append(hinweis)
+    namen = {w for n in (m.name, m.ehegatte) for w in _woerter(n)}
+    if m.name and not v.kassenzettel and not namen & set(normal(v.text).split()) and not any(_steht_da(n, v.text) for n in m.kinder):
+        v.hinweise.append(FEHLT)
+
+
+def _vielleicht_gleich(a: str, b: str) -> bool:
+    """Nur verlesen („Mustermam“) oder derselbe Vorname mit anderem Nachnamen: Das kann auch der Mandant selbst sein."""
+    x, y = _woerter(a), _woerter(b)
+    return x[0] == y[0] or all(any(SequenceMatcher(None, w, z).ratio() > 0.8 for z in x) for w in y)
+
+
+def ehegatte_finden(m: Mandant, vorschlaege: list[Vorschlag], ist_mandant=lambda person: False) -> str:
+    """Steht in Lohnbescheinigungen neben dem Mandanten genau ein anderer Mensch, ist es der Ehegatte. Bei mehreren bleibt es offen."""
+    if m.ehegatte or not ganzer_name(m.name):
+        return ""
+    andere: list[str] = []
+    for v in vorschlaege:
+        person = v.gelesen.get("person", "")
+        if v.kategorie != LOHN or not ganzer_name(person) or passt(m.name, person) or ist_mandant(person) or any(passt(x, person) for x in m.kinder):
+            continue
+        if not any(passt(x, person) for x in andere):
+            andere.append(person)
+    return andere[0] if len(andere) == 1 and not _vielleicht_gleich(m.name, andere[0]) else ""
 
 
 def beste(auswahl: list[str], gelesen: str) -> str:
@@ -299,7 +347,7 @@ def beste(auswahl: list[str], gelesen: str) -> str:
 
 def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
     a = {n: " ".join(str(antwort.get(n) or "").split()) for n in ("art", "absender", "datum", "jahr", "person", "kind", "konto", "objekt", "bereich")}
-    v = Vorschlag(datei, art=a["art"][:60] if re.search(r"[^\W\d_]{3}", a["art"]) else "", worte=set(normal(text).split()))
+    v = Vorschlag(datei, art=a["art"][:60] if re.search(r"[^\W\d_]{3}", a["art"]) else "", worte=set(normal(text).split()), text=text)
     # Nur was wirklich im Beleg steht, die KI darf nichts dazuerfinden
     v.gelesen = {je: a[je][:80] for je in ("person", "kind", "konto", "objekt") if a[je] and _steht_da(a[je], text)}
     if set(_woerter(a["absender"])) & set(normal(text).split()):
@@ -316,16 +364,16 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
         v.kategorie = k.schluessel
         if k.pruefen:
             v.hinweise.append("Bereich bitte bestätigen")
-        if k.je:
+        if k.je and k.je != "person":
             if k.je == "konto" and v.absender:
                 v.gelesen.setdefault("konto", v.absender)  # bei Bankbelegen ist der Absender die Bank
             v.wer, hinweis = zuordnen(k, m, text, v.gelesen, v.absender)
             if hinweis:
                 gelesen = v.gelesen.get(k.je, "")
                 auswahl = {"kind": m.kinder, "konto": m.konten, "objekt": m.objekte}.get(k.je, [])
-                if k.je != "person" and gelesen:  # Vorschlag aus dem Beleg, ein Mensch bestätigt ihn
-                    v.wer = beste(auswahl, gelesen) if auswahl else gelesen
-                v.hinweise.append(f"{hinweis}: bitte „{v.wer}“ bestätigen" if v.wer else hinweis)
+                if gelesen:  # Vorschlag aus dem Beleg, ein Mensch bestätigt ihn
+                    v.wer = gelesen if not auswahl else "" if k.je == "konto" else beste(auswahl, gelesen)
+                v.hinweise.append(f"{hinweis}, bitte „{v.wer}“ bestätigen" if v.wer else f"{hinweis}, im Beleg steht „{gelesen}“" if gelesen else hinweis)
     else:
         v.hinweise.append("Bereich unklar")
     v.datum = datum_pruefen(a["datum"], text)
@@ -335,9 +383,7 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
         v.hinweise.append("Art unklar")
     if antwort.get("mehrere") is True:
         v.hinweise.append("Vielleicht mehrere Belege in einer Datei")
-    namen = {w for n in (m.name, m.ehegatte) for w in _woerter(n)}
-    if m.name and not v.kassenzettel and not namen & set(normal(text).split()) and not any(_steht_da(n, text) for n in m.kinder):
-        v.hinweise.append("Name des Mandanten steht nicht im Text")
+    mensch_pruefen(v, m)
     return v
 
 
