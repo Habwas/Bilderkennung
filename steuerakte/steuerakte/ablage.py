@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import kategorien
-from .erkennen import Vorschlag
+from .erkennen import EXCEL, Vorschlag, normal
 
 DATUM = "%y.%m.%d"  # 5. April 2023 -> 23.04.05
 PRUEFEN = "_Bitte prüfen"
@@ -55,10 +55,58 @@ def _kuerzen(text: str, laenge: int) -> str:
     return " ".join(worte)
 
 
-def dateiname(v: Vorschlag) -> str:
-    """„Spendenbescheinigung DRK 23.04.05“, ohne Endung. Fehlt das Datum, steht das Steuerjahr da."""
+# Kurzer Name des Ladens, egal wie die Firma genau heißt: „REWE Markt GmbH“ -> „REWE“; hier weitere ergänzen
+LAEDEN = {n.lower().replace(" ", ""): n for n in ("REWE", "EDEKA", "ALDI", "Lidl", "Netto", "PENNY", "Kaufland", "NORMA", "dm", "Rossmann", "OBI", "BAUHAUS", "HORNBACH",
+                                                  "toom", "hagebau", "IKEA", "Saturn", "MediaMarkt", "Aral", "Shell", "Esso", "Conrad", "Thalia", "Amazon", "Action", "TEDi")}
+_NICHTSSAGEND = re.compile(r"(?i)img|image|scans?|gescannt|dokumente?|document|doc|datei|file|fotos?|photo|bild|pic|picture|neue?s?|new|unbenannt|untitled|whatsapp|screenshot|"
+                           r"pdf|jpe?g|png|kopie|copy|seite|page|dsc|pxl|camscanner|adobe|test|sonstiges|unterlagen?|anhang|upload|download|at|um|uhr|von|vom|der|die|das|und|nr")
+_ALLGEMEIN = re.compile(r"(?i)rechnung(?:en)?|belege?|bescheinigung|bestätigung|bestaetigung|quittung|bon|kassen(?:zettel|bon|beleg)|mitteilung|schreiben|brief|nachweis|vertrag|bescheid|"
+                        r"auszug|steuer|finanzamt|januar|februar|maerz|april|mai|juni|juli|august|september|oktober|november|dezember")
+
+
+def laden(absender: str) -> str:
+    for wort in re.findall(r"\w+", absender.lower().replace("media markt", "mediamarkt")):
+        if wort in LAEDEN:
+            return LAEDEN[wort]
+    return kurz(absender) if absender else ""
+
+
+def ohne_endung(name: str) -> str:
+    return re.sub(r"(?i)\.(pdf|jpe?g|png|tiff?|bmp|webp|heic|xls[xmb]?|xltx?|ods|csv|docx?|txt)$", "", name.strip())
+
+
+def nur_zahlen(name: str) -> bool:
+    return not re.search(r"[^\W\d_]{2}", name)
+
+
+def sinnvoll(bisher: str, v: Vorschlag) -> bool:
+    """Sagt der bisherige Name schon, was es ist? „Rechnung Maler Schmidt“ ja, „IMG_0815“ und „Rechnung 12“ nein.
+
+    Mindestens ein aussagekräftiges Wort muss auch im Beleg vorkommen, sonst könnte der Name zu etwas anderem gehören.
+    """
+    worte = [w for w in re.findall(r"[a-z]+", normal(ohne_endung(bisher).replace("_", " "))) if len(w) >= 2 and not _NICHTSSAGEND.fullmatch(w)]
+    eigene = [w for w in worte if len(w) >= 3 and not _ALLGEMEIN.fullmatch(w) or w in {k.lower() for k in KUERZEL.values()} | set(LAEDEN)]
+    beleg = v.worte | set(normal(f"{v.art} {v.absender} {kurz(v.absender) if v.absender else ''}").split())
+    if not any(w in beleg for w in eigene):
+        return False
+    return len(worte) >= 2 or bool(re.search(r"(?:bescheinigung|rechnung|bescheid|vertrag|versicherung|abrechnung|beitraege|nachweis|auszug)$", eigene[0]))
+
+
+def dateiname(v: Vorschlag, bisher: str = "") -> str:
+    """„Spendenbescheinigung DRK 23.04.05“, ohne Endung. Fehlt das Datum, steht das Steuerjahr da.
+
+    bisher: der jetzige Name. Ist er schon sinnvoll, bleibt er. Nie kommt ein Name nur aus Zahlen heraus.
+    """
+    bisher = bisher or v.datei.name
+    if Path(bisher).suffix.lower() in EXCEL or v.datei.suffix.lower() in EXCEL:
+        return ohne_endung(bisher)
+    alt = sauber(ohne_endung(bisher))
+    if v.art and sinnvoll(alt, v):
+        return alt
+    if v.kassenzettel:
+        return sauber(f"Kassenzettel {laden(v.absender)}")
     if not v.art:
-        return sauber(v.datei.stem) or "Dokument"
+        return sauber(f"Dokument {kurz(v.absender) if v.absender else ''} {alt}") if nur_zahlen(alt) else alt
     art = _VORSPANN.sub("", v.art)
     art = ARTEN.get(art.lower(), art)
     if len(art) > 24:  # „Krankenversicherungsbescheinigung“ -> „Krankenversicherung“

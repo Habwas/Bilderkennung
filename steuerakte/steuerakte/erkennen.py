@@ -27,6 +27,8 @@ MODELL = "gemma4:e4b"
 SEITEN = 3  # so viele Seiten werden gelesen, das reicht zum Einordnen
 BILDKANTE = 1600
 MAX_TEXT = 7000
+EXCEL = {".xls", ".xlsx", ".xlsm", ".xlsb", ".xlt", ".xltx", ".ods", ".csv"}
+EXCEL_HINWEIS = "Excel-Datei: wird nicht umbenannt und nicht einsortiert, bitte von Hand"
 ENDUNGEN = {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic"}
 
 _FRAGE = """Du sortierst Unterlagen für die Einkommensteuererklärung in einem Steuerbüro. Du bekommst den Text eines \
@@ -36,9 +38,10 @@ Gib an:
 - art: ein einziges treffendes deutsches Wort, an dem man sofort erkennt, worum es geht, z. B. Spendenbescheinigung, \
 Lohnsteuerbescheinigung, Handwerkerrechnung, Zahnarztrechnung, Steuerbescheinigung, Rentenbescheinigung, Kita-Beiträge, \
 Haftpflichtversicherung, Krankenversicherung, Elterngeld, Hausgeldabrechnung, Kaufvertrag. Nie nur Rechnung, Bescheinigung, \
-Mitteilung oder Schreiben, wenn es genauer geht.
+Mitteilung oder Schreiben, wenn es genauer geht. Bei einem Kassenzettel oder Kassenbon aus einem Geschäft, Supermarkt, Baumarkt, \
+einer Apotheke oder Tankstelle immer genau: Kassenzettel.
 - absender: kurzer Name der Firma, Behörde oder Organisation, die das Dokument ausgestellt hat, ohne Anschrift. \
-Nie der Empfänger.
+Nie der Empfänger. Bei einem Kassenzettel der Name des Ladens, in dem eingekauft wurde.
 - datum: Datum des Dokuments als TT.MM.JJJJ, genau wie es im Text steht, sonst leer
 - jahr: Steuerjahr, für das es gilt, vierstellig, sonst leer
 - person: Name des Menschen, um den es geht (Arbeitnehmer, Rentner, betreutes Kind), sonst leer
@@ -52,7 +55,10 @@ Bereiche:
 """
 
 
-_NOCHMAL = {"Bereich unklar", "Absender nicht sicher gelesen", "Kein Datum gefunden", "Art unklar"}
+_NOCHMAL = {"Bereich unklar", "Absender nicht sicher gelesen", "Art unklar"}
+
+
+_KASSENZETTEL = re.compile(r"(?i)(?:kassen|einkaufs|tank|kauf)[- ]?(?:zettel|bon|beleg|quittung)s?|bon")
 
 
 class KiFehler(Exception):
@@ -71,6 +77,11 @@ class Vorschlag:
     hinweise: list[str] = field(default_factory=list)
     ki_bereich: str = ""  # was die KI selbst meinte, bevor Gelerntes galt
     gelesen: dict[str, str] = field(default_factory=dict)  # was im Beleg zu person, kind, konto und objekt steht
+    worte: set[str] = field(default_factory=set, repr=False)  # alle Wörter des Belegs, um den bisherigen Namen zu prüfen
+
+    @property
+    def kassenzettel(self) -> bool:
+        return bool(_KASSENZETTEL.fullmatch(self.art.strip()))
 
     @property
     def sicher(self) -> bool:
@@ -185,34 +196,74 @@ def datum_pruefen(roh: str, text: str) -> date | None:
     return None
 
 
-def _konto_passt(konto: str, text: str, absender: str) -> bool:
-    """Die Bank muss dastehen und, falls angegeben, die Nummer (auch nur ihr Ende)."""
-    nummern = [n for n in re.findall(r"\d+", konto) if len(n) >= 3]
-    if nummern:
-        ziffern = re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", text))
-        return any(z.endswith(nummern[-1]) for z in ziffern)
-    bank = [w for w in _woerter(konto) if w not in ("depot", "konto", "girokonto", "tagesgeld", "festgeld", "bank")]
-    return bool(bank) and all(w in normal(f"{absender} {text}").split() for w in bank)
+def passt(name: str, gelesen: str) -> bool:
+    """Derselbe Mensch? „Paul“ passt zu „Paul Mustermann“, „Lena Mustermann“ nicht zu „Paul Mustermann“."""
+    a, b = set(_woerter(name)), set(_woerter(gelesen))
+    return bool(a and b) and len(a & b) >= min(2, len(a), len(b))
 
 
-def zuordnen(k: kategorien.Kategorie, m: Mandant, text: str, person: str, absender: str) -> tuple[str, str]:
-    """(wer, Hinweis) für Bereiche, die es je Person, Kind, Objekt oder Konto gibt."""
+def _mensch_da(name: str, text: str) -> bool:
+    """Der ganze Name steht irgendwo oder zwei seiner Wörter fast nebeneinander, z. B. ohne den zweiten Vornamen."""
+    if _steht_da(name, text):
+        return True
+    worte, alle = set(_woerter(name)), normal(text).split()
+    return len(worte) > 2 and any(w in worte and any(x in worte and x != w for x in alle[i + 1:i + 3]) for i, w in enumerate(alle))
+
+
+# Verschiedene Schreibweisen derselben Bank; hier weitere ergänzen
+_BANKEN = {"ing diba": "ing", "ing bank": "ing", "deutsche kreditbank": "dkb", "deutsche bank": "deutschebank", "consorsbank": "consors",
+           "comdirect bank": "comdirect", "norddeutsche landesbank": "nordlb", "deutsche postbank": "postbank"}
+_KONTOART = {"depot", "wertpapierdepot", "konto", "girokonto", "gemeinschaftskonto", "sparkonto", "sparbuch", "tagesgeld", "tagesgeldkonto", "festgeld",
+             "festgeldkonto", "bank", "nr", "nummer", "depotnummer", "kontonummer", "iban", "aktiengesellschaft", "niederlassung", "se", "eg"}
+
+
+def bankworte(text: str) -> set[str]:
+    """Nur der Name der Bank: „ING-DiBa AG, Depot 4711“ -> {"ing"}."""
+    text = f" {normal(text)} "
+    for lang, einheitlich in _BANKEN.items():
+        text = text.replace(f" {lang} ", f" {einheitlich} ")
+    return {w for w in _woerter(text) if w not in _KONTOART and not any(c.isdigit() for c in w)}
+
+
+def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> list[str]:
+    """Zuerst entscheidet die Nummer (auch nur ihr Ende), sonst der Name der Bank."""
+    def nummer(x: str) -> str:
+        return next((n for n in reversed(re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", x))) if len(n) >= 3), "")
+
+    ziffern = re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", text))
+    genau = [x for x in konten if (n := nummer(x)) and any(z.endswith(n) for z in ziffern)]
+    if genau:
+        return genau
+    im_beleg = [b for b in (bankworte(gelesen), bankworte(absender)) if b]
+    treffer = [x for x in konten if (b := bankworte(x)) and any(b <= da or da <= b for da in im_beleg)]
+    if not treffer:  # die Bank steht nur irgendwo im Text
+        treffer = [x for x in konten if not nummer(x) and (b := bankworte(x)) and b <= bankworte(text)]
+    # Steht im Beleg eine andere Kontonummer als in ADDISON, ist es ein anderes Konto derselben Bank
+    return [x for x in treffer if not (nummer(x) and nummer(gelesen))]
+
+
+def zuordnen(k: kategorien.Kategorie, m: Mandant, text: str, gelesen: dict[str, str], absender: str) -> tuple[str, str]:
+    """(wer, Hinweis) für Bereiche, die es je Person, Kind, Objekt oder Konto gibt. gelesen: geprüfte Angaben aus dem Beleg."""
+    person = gelesen.get("person", "")
     if k.je == "person":
         if not m.name:  # ohne angelegten Mandanten ist nicht bekannt, ob es ein Paar ist
             return "", "Mandant oder Ehegatte?"
         if not m.ehegatte:
-            return "", ""
-        # Bei Paaren steht oft beides im Text: dann zählt nur, wen die KI als betroffene Person gelesen hat.
-        treffer = [w for w, n in (("", m.name), ("ehegatte", m.ehegatte)) if _steht_da(n, text)]
+            # Nennt der Beleg jemand anderen, könnte es ein Ehegatte sein, der auf der Seite nicht steht
+            return ("", "Mandant oder Ehegatte?") if person and not passt(m.name, person) else ("", "")
+        # Bei Paaren steht oft beides im Text: zuerst zählt, wen die KI als betroffene Person gelesen hat.
+        treffer = [w for w, n in (("", m.name), ("ehegatte", m.ehegatte)) if person and passt(n, person)]
         if len(treffer) != 1:
-            treffer = [w for w, n in (("", m.name), ("ehegatte", m.ehegatte)) if _steht_da(n, person)]
+            treffer = [w for w, n in (("", m.name), ("ehegatte", m.ehegatte)) if _mensch_da(n, text)]
         return (treffer[0], "") if len(treffer) == 1 else ("", "Mandant oder Ehegatte?")
     if k.je == "konto":
-        treffer = [x for x in m.konten if _konto_passt(x, text, absender)]
+        treffer = konto_finden(m.konten, text, absender, gelesen.get("konto", ""))
+    elif k.je == "kind":
+        treffer = [x for x in m.kinder if any(passt(x, gelesen.get(je, "")) for je in ("kind", "person"))]
+        if len(treffer) != 1:
+            treffer = [x for x in m.kinder if _mensch_da(x, text)]
     else:
-        treffer = [x for x in (m.kinder if k.je == "kind" else m.objekte) if _steht_da(x, text)]
-        if len(treffer) > 1:
-            treffer = [x for x in treffer if _steht_da(x, person)] or treffer
+        treffer = [x for x in m.objekte if _steht_da(x, text)]
     was = {"kind": "Kind", "konto": "Konto oder Depot", "objekt": "Objekt"}[k.je]
     if len(treffer) == 1:
         return treffer[0], ""
@@ -221,9 +272,11 @@ def zuordnen(k: kategorien.Kategorie, m: Mandant, text: str, person: str, absend
 
 def beste(auswahl: list[str], gelesen: str) -> str:
     """Der Eintrag, der dem Gelesenen am nächsten kommt, z. B. „Paul“ zu „Paul Mustermann“. Bei Gleichstand keiner."""
-    allgemein = {"depot", "konto", "girokonto", "tagesgeld", "festgeld", "bank"}
-    worte = set(_woerter(gelesen)) - allgemein
-    punkte = sorted(((len(worte & set(_woerter(x))), x) for x in auswahl), reverse=True)
+    def worte(x: str) -> set[str]:
+        return bankworte(x) | {w for w in _woerter(x) if any(c.isdigit() for c in w)}
+
+    da = worte(gelesen)
+    punkte = sorted(((len(da & worte(x)), x) for x in auswahl), reverse=True)
     if not punkte or not punkte[0][0] or len(punkte) > 1 and punkte[0][0] == punkte[1][0]:
         return ""
     return punkte[0][1]
@@ -231,7 +284,7 @@ def beste(auswahl: list[str], gelesen: str) -> str:
 
 def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
     a = {n: " ".join(str(antwort.get(n) or "").split()) for n in ("art", "absender", "datum", "jahr", "person", "kind", "konto", "objekt", "bereich")}
-    v = Vorschlag(datei, art=a["art"][:60])
+    v = Vorschlag(datei, art=a["art"][:60] if re.search(r"[^\W\d_]{3}", a["art"]) else "", worte=set(normal(text).split()))
     # Nur was wirklich im Beleg steht, die KI darf nichts dazuerfinden
     v.gelesen = {je: a[je][:80] for je in ("person", "kind", "konto", "objekt") if a[je] and _steht_da(a[je], text)}
     if set(_woerter(a["absender"])) & set(normal(text).split()):
@@ -249,7 +302,9 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
         if k.pruefen:
             v.hinweise.append("Bereich bitte bestätigen")
         if k.je:
-            v.wer, hinweis = zuordnen(k, m, text, a["person"], a["absender"])
+            if k.je == "konto" and v.absender:
+                v.gelesen.setdefault("konto", v.absender)  # bei Bankbelegen ist der Absender die Bank
+            v.wer, hinweis = zuordnen(k, m, text, v.gelesen, v.absender)
             if hinweis:
                 gelesen = v.gelesen.get(k.je, "")
                 auswahl = {"kind": m.kinder, "konto": m.konten, "objekt": m.objekte}.get(k.je, [])
@@ -261,19 +316,20 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
     v.datum = datum_pruefen(a["datum"], text)
     if re.fullmatch(r"20\d\d", a["jahr"]) and a["jahr"] in text:
         v.jahr = a["jahr"]
-    if not v.datum:
-        v.hinweise.append("Kein Datum gefunden")
     if not v.art:
         v.hinweise.append("Art unklar")
     if antwort.get("mehrere") is True:
         v.hinweise.append("Vielleicht mehrere Belege in einer Datei")
-    if m.name and not any(_steht_da(n, text) for n in (m.name, m.ehegatte, *m.kinder) if n):
+    namen = {w for n in (m.name, m.ehegatte) for w in _woerter(n)}
+    if m.name and not v.kassenzettel and not namen & set(normal(text).split()) and not any(_steht_da(n, text) for n in m.kinder):
         v.hinweise.append("Name des Mandanten steht nicht im Text")
     return v
 
 
 def erkennen(datei: Path, m: Mandant, ki: Ki) -> Vorschlag:
     """KiFehler geht nach oben: dann hilft bei den übrigen Dateien auch kein Weitermachen."""
+    if datei.suffix.lower() in EXCEL:
+        return Vorschlag(datei, hinweise=[EXCEL_HINWEIS])
     if datei.suffix.lower() not in ENDUNGEN:
         return Vorschlag(datei, hinweise=["Dieses Format kann nicht gelesen werden"])
     try:
@@ -293,10 +349,10 @@ def erkennen(datei: Path, m: Mandant, ki: Ki) -> Vorschlag:
 
     genau = {i: ki.abschreiben(teile[i]) for i in bilder if i not in schnell}
     v = deute({**schnell, **genau})
-    if schnell and any(h in _NOCHMAL for h in v.hinweise):  # vielleicht nur schlecht gelesen: gründlicher Versuch
+    if schnell and (not v.datum and not v.kassenzettel or any(h in _NOCHMAL for h in v.hinweise)):  # vielleicht nur schlecht gelesen: gründlicher Versuch
         zweiter = deute({**genau, **{i: ki.abschreiben(teile[i]) for i in schnell}})
-        if len(zweiter.hinweise) <= len(v.hinweise):
+        if (len(zweiter.hinweise), not zweiter.datum) <= (len(v.hinweise), not v.datum):
             v = zweiter
-    if anzahl > SEITEN:
+    if anzahl > SEITEN and v.hinweise:  # ist alles klar, stört die Meldung nur
         v.hinweise.append(f"Nur {SEITEN} von {anzahl} Seiten gelesen")
     return v

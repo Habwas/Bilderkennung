@@ -70,13 +70,40 @@ async function verbindung() {
     method: 'POST', headers: {'X-Schluessel': v.schluessel}, body: JSON.stringify(daten || {}), signal: AbortSignal.timeout(25000)});
 }
 
+// Verdeckte und minimierte Seiten hält Edge fast an, dann gehen Menüs nicht auf. Über die Entwicklerschnittstelle gilt die
+// Seite weiter als sichtbar. Sonst wird darüber nichts gemacht. Edge zeigt so lange eine Leiste „… debuggt diesen Browser“.
+let imHintergrund = false, haengtAn = 0;
+async function anhaengen(tabId) {
+  if (haengtAn === tabId) return;
+  await loslassen();
+  await chrome.debugger.attach({tabId}, '1.3');
+  haengtAn = tabId;
+  await chrome.debugger.sendCommand({tabId}, 'Emulation.setFocusEmulationEnabled', {enabled: true});
+}
+async function loslassen() {
+  const tabId = haengtAn;
+  haengtAn = 0;
+  if (tabId) try { await chrome.debugger.detach({tabId}); } catch {}
+}
+async function nachVorn(tabId) {
+  const t = await chrome.tabs.update(tabId, {active: true}), w = await chrome.windows.get(t.windowId);
+  await chrome.windows.update(t.windowId, w.state === 'minimized' ? {focused: true, state: 'normal'} : {focused: true});
+}
+chrome.debugger.onDetach.addListener((q, grund) => {
+  if (q.tabId !== haengtAn) return;
+  haengtAn = 0;
+  if (grund !== 'canceled_by_user') return;  // z. B. Tab geschlossen
+  imHintergrund = false;  // der Mensch hat die Leiste weggeklickt: dann muss die Seite sichtbar sein
+  nachVorn(q.tabId).catch(() => {});
+});
+
 async function ausfuehren(tabId, a) {
-  if (a.was === 'zurueck') { await chrome.tabs.goBack(tabId); return true; }
-  if (a.was === 'vorne') {  // verdeckte Seiten bremst Edge, dann gehen Menüs nicht auf
-    const t = await chrome.tabs.update(tabId, {active: true}), w = await chrome.windows.get(t.windowId);
-    await chrome.windows.update(t.windowId, w.state === 'minimized' ? {focused: true, state: 'normal'} : {focused: true});
-    return true;
+  if (a.was === 'hintergrund') {
+    try { await anhaengen(tabId); imHintergrund = true; } catch { imHintergrund = false; await loslassen(); }
+    return imHintergrund;
   }
+  if (a.was === 'zurueck') { await chrome.tabs.goBack(tabId); return true; }
+  if (a.was === 'vorne') { await nachVorn(tabId); return true; }
   if (a.was === 'fangen') {
     if (a.an) await chrome.scripting.executeScript({target: {tabId, allFrames: true}, world: 'MAIN', func: freigabeVerzoegern});
     fangen = a.an ? {tabId, bis: Date.now() + 95000} : null;
@@ -100,6 +127,7 @@ async function ausfuehren(tabId, a) {
     await chrome.downloads.erase({id: a.id});
     return true;
   }
+  if (imHintergrund) try { await anhaengen(tabId); } catch {}  // der Tab kann inzwischen ein anderer sein
   const ziel = a.rahmen === null ? {tabId, allFrames: true} : {tabId, frameIds: [a.rahmen]};
   await chrome.scripting.executeScript({target: ziel, files: ['seite.js']});
   const r = await chrome.scripting.executeScript({target: ziel, func: (n, w) => window.__steuerakte[n](...w), args: [a.name, a.werte]});
@@ -158,7 +186,10 @@ async function arbeiten(tabId, selbst) {
       try { await senden('/antwort', antwort); } catch { break; }
     }
     if (ich === lauf) zeichen('', 'Steuerakte: diesen Ordner sortieren');
-  } finally { if (aktiv === ich) aktiv = 0; }
+  } finally {
+    if (aktiv === ich) aktiv = 0;
+    if (ich === lauf) { imHintergrund = false; await loslassen(); }
+  }
 }
 
 // Klick auf das Symbol: nur beim ersten Mal nötig, danach darf die Erweiterung auf dieser Seite von selbst anfangen

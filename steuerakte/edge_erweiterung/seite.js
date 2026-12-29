@@ -1,7 +1,7 @@
 // Kleine, sofort fertige Handgriffe in der Seite. Gewartet und entschieden wird im Programm.
 // Rückgabe null heißt: in diesem Rahmen gibt es das nicht.
-if (window.__steuerakteStand !== '1.4') {
-  window.__steuerakteStand = '1.4';
+if (window.__steuerakteStand !== '1.5') {
+  window.__steuerakteStand = '1.5';
   const ERLAUBT = ['Verschieben', 'Herunterladen'];  // nichts anderes wird je in einem Menü angeklickt
   const ENDUNG = /\.(pdf|jpe?g|png|tiff?|bmp|webp|heic)$/i;
   const eng = t => (t || '').replace(/\s+/g, ' ').trim();
@@ -112,6 +112,19 @@ if (window.__steuerakteStand !== '1.4') {
         .map(e => `${teil(e)} sichtbar=${da(e)} text=${eigen(e).length} eltern=${eltern(e) ? teil(eltern(e)) : ''}`),
     }),
     adresse: () => window === window.top ? location.href : null,
+    // Kurze Texte ganz oben in der Seite: dort steht der Name des Mandanten. Belege und Menüs zählen nicht.
+    kopf: sel => {
+      const belege = sel ? tief(sel).map(p => karte(p, sel)) : [], aus = [];
+      for (const e of alle('*', document.body)) {
+        if (/^(SCRIPT|STYLE|OPTION|SELECT|INPUT|TEXTAREA)$/.test(e.tagName) || e.closest('#steuerakte-hinweis,[role=menu],[role=dialog]') || belege.some(b => b.contains(e))) continue;
+        const g = e.getBoundingClientRect(), t = eng(e.innerText);
+        if (g.top > 320 || g.height > 140 || t.length < 4 || t.length > 90) continue;
+        const weg = [];
+        for (let x = e, i = 0; x && i < 4 && x.tagName !== 'BODY'; i++, x = eltern(x)) weg.unshift(teil(x));
+        aus.push({text: t, merkmal: weg.join(' > '), oben: Math.round(g.top)});
+      }
+      return aus.length ? aus.slice(0, 300) : null;
+    },
     karten: sel => { const k = karten(sel).map(x => x.name); return k.length ? k : null; },
     scrollen: sel => { const k = tief(sel); if (!k.length) return null; k.pop().scrollIntoView(); return true; },
     gelernt: () => { const g = gelernt; gelernt = null; return g; },

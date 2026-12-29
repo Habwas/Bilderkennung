@@ -8,7 +8,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from steuerakte import ablage, erkennen, gelernt, kategorien, schrift
-from steuerakte.mandant import Mandant, alle, speichern
+from steuerakte.mandant import Mandant, alle, aus_titel, speichern
 
 M = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"], ["ING Depot 4711", "Sparkasse Musterstadt"], ["Beispielweg 7"])
 
@@ -158,8 +158,99 @@ def test_vorschlag_aus_beleg():
     ohne = erkennen.deuten(Path("a.pdf"), antwort, text, Mandant())
     assert ohne.wer == "Paul Mustermann" and not ohne.sicher and ohne.gelesen == {"kind": "Paul Mustermann"}
     mit = erkennen.deuten(Path("a.pdf"), antwort, text, Mandant(kinder=["Lena Sophie Mustermann", "Paul Anton Mustermann"]))
-    assert mit.wer == "Paul Anton Mustermann" and not mit.sicher
+    assert mit.wer == "Paul Anton Mustermann" and mit.sicher
     assert erkennen.beste(["Lena Mustermann", "Paul Mustermann"], "Familie Mustermann") == ""
+
+
+def test_bank_zuordnen():
+    def wer(konten, absender, konto="", text=""):
+        a = {"art": "Steuerbescheinigung", "absender": absender, "konto": konto, "bereich": "kapital_ertraege"}
+        v = erkennen.deuten(Path("a.pdf"), a, f"{absender} {konto} {text} Max Mustermann", Mandant("Max Mustermann", konten=konten))
+        return v.wer, v.sicher
+
+    assert wer(["ING", "DKB"], "ING-DiBa AG", "ING-DiBa 80 0123 4711") == ("ING", True)
+    assert wer(["ING Depot", "DKB"], "Deutsche Kreditbank AG") == ("DKB", True)
+    assert wer(["Sparkasse", "Deutsche Bank"], "Sparkasse Zwickau") == ("Sparkasse", True)
+    assert wer(["Deutsche Bank", "DKB"], "Deutsche Bank AG") == ("Deutsche Bank", True)
+    assert wer(["ING 4711", "ING 4712"], "ING", "ING 800 4712") == ("ING 4712", True)
+    assert wer(["ING Depot 4711", "DKB"], "ING-DiBa AG") == ("ING Depot 4711", True)
+    assert wer(["ING 4711", "ING 4712"], "ING")[1] is False
+    assert wer(["ING 4711"], "ING", "ING 800 9999")[1] is False  # anderes Konto derselben Bank
+    assert wer(["Sparkasse Zwickau"], "Commerzbank AG", text="Verrechnungskonto") == ("", False)
+    assert wer([], "Commerzbank AG") == ("Commerzbank AG", False)
+
+
+def test_vorname_genuegt():
+    m = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"])
+
+    def v(bereich, text, m=m, **a):
+        return erkennen.deuten(Path("a.pdf"), {"art": "Beleg", "absender": "Kita", "bereich": bereich, **a}, "Kita " + text, m)
+
+    beide = v("kind_betreuung", "Paul Mustermann, Geschwisterkind Lena Mustermann", kind="Paul Mustermann")
+    assert (beide.wer, beide.sicher) == ("Paul", True)
+    assert v("arbeit_einnahmen", "Max Mustermann für Erika Mustermann", person="Erika Mustermann").wer == "ehegatte"
+    zweiter = v("arbeit_einnahmen", "Frau Erika Mustermann", m=Mandant("Max Mustermann", "Erika Maria Mustermann"))
+    assert (zweiter.wer, zweiter.sicher) == ("ehegatte", True)
+    # Auf der Seite steht nur einer, der Beleg nennt jemand anderen: nicht still dem Mandanten zuordnen
+    fremd = v("arbeit_einnahmen", "Max Mustermann Erika Mustermann", m=Mandant("Max Mustermann"), person="Erika Mustermann")
+    assert fremd.hinweise == ["Mandant oder Ehegatte?"]
+
+
+def test_keine_unnoetigen_hinweise(monkeypatch, tmp_path):
+    """Weder das fehlende Datum noch die Zahl der gelesenen Seiten stört, wenn sonst alles klar ist."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(erkennen, "seiten", lambda d: (["DRK Bestätigung über Geldzuwendungen, vielen Dank"], 6))
+    ki = KiAttrappe()
+    ki.einordnen = lambda text: {"art": "Spendenbescheinigung", "absender": "DRK", "datum": "", "bereich": "spenden"}
+    v = erkennen.erkennen(Path("a.pdf"), Mandant(), ki)
+    assert v.sicher and v.datum is None
+    ki.einordnen = lambda text: {"art": "Beleg", "absender": "DRK", "bereich": "unklar"}
+    assert "Nur 3 von 6 Seiten gelesen" in erkennen.erkennen(Path("a.pdf"), Mandant(), ki).hinweise
+
+
+@pytest.mark.parametrize("text,erwartet", [
+    ("Max Mustermann", ("Max Mustermann", "")), ("Mustermann, Max", ("Max Mustermann", "")),
+    ("10023 Mustermann, Max und Erika", ("Max Mustermann", "Erika Mustermann")), ("Max und Erika Mustermann", ("Max Mustermann", "Erika Mustermann")),
+    ("Mandant: Max Mustermann & Erika Beispiel (10023)", ("Max Mustermann", "Erika Beispiel")), ("Mustermann Max u. Erika", ("Max Mustermann", "Erika Mustermann")),
+    ("Mustermann, Max / Mustermann, Erika", ("Max Mustermann", "Erika Mustermann")), ("Dr. Anna-Lena von Berg", ("Anna-Lena von Berg", "")),
+    ("Eheleute Max und Erika Müller-Lüdenscheidt", ("Max Müller-Lüdenscheidt", "Erika Müller-Lüdenscheidt")),
+    ("Digitale Steuerakte", None), ("Sonstige Sachverhalte", None), ("Belege hochladen", None), ("Beispiel Technik GmbH", None), ("Sonstiges", None),
+    ("Einkommensteuer 2025", None), ("Max", None), ("12.03.2026", None), ("Kinder und Kapitalvermögen", None)])
+def test_name_aus_kopfzeile(text, erwartet):
+    assert aus_titel(text) == erwartet
+
+
+def test_kassenzettel():
+    def v(absender, art="Kassenbon", text=""):
+        return erkennen.deuten(Path("001.jpg"), {"art": art, "absender": absender, "datum": "05.04.2023", "bereich": "arbeit_werbungskosten"},
+                               f"{absender} 05.04.2023 {text}", Mandant("Max Mustermann"))
+
+    assert ablage.dateiname(v("REWE Markt GmbH")) == "Kassenzettel REWE" and v("REWE Markt GmbH").sicher
+    assert ablage.dateiname(v("dm-drogerie markt", "Kassenzettel")) == "Kassenzettel dm"
+    assert ablage.dateiname(v("Bäckerei Müller e.K.", "Tankquittung")).startswith("Kassenzettel Bäckerei Müller")
+    assert ablage.dateiname(v("REWE"), "Kassenzettel REWE Fachbuch.jpg") == "Kassenzettel REWE Fachbuch"
+    assert ablage.dateiname(v("REWE"), "Bon 12.jpg") == "Kassenzettel REWE"
+
+
+@pytest.mark.parametrize("bisher,bleibt", [
+    ("Rechnung Maler Schmidt.pdf", True), ("Malerrechnung_Schmidt_2025.pdf", True), ("Schmidt Rechnung 17.06.25.pdf", True), ("Handwerkerrechnung.pdf", True),
+    ("IMG_0815.jpg", False), ("Scan (3).pdf", False), ("20250617.pdf", False), ("Rechnung 12.pdf", False), ("Dokument Neu.pdf", False), ("WhatsApp Image 2025-06-17 at 12.01.jpg", False),
+    ("Spendenbescheinigung DRK.pdf", False), ("schmidt.pdf", False)])  # vorletzter: passt nicht zum Inhalt
+def test_name_schon_sinnvoll(bisher, bleibt):
+    v = erkennen.deuten(Path("001.pdf"), {"art": "Handwerkerrechnung", "absender": "Malerbetrieb Schmidt", "datum": "17.06.2025", "bereich": "handwerker"},
+                        "Malerbetrieb Schmidt Rechnung 17.06.2025 Flur streichen", Mandant())
+    assert ablage.dateiname(v, bisher) == (ablage.ohne_endung(bisher) if bleibt else "Handwerkerrechnung Schmidt 25.06.17")
+
+
+def test_keine_zahlen_und_excel(tmp_path):
+    for art in ("", "4711"):
+        v = erkennen.deuten(Path("001.pdf"), {"art": art, "absender": "Barmer", "bereich": "krankenversicherung"}, "Barmer 4711", Mandant())
+        assert ablage.dateiname(v, "20250617.pdf") == "Dokument Barmer 20250617" and "Art unklar" in v.hinweise
+    assert ablage.dateiname(erkennen.Vorschlag(Path("001.pdf")), "0815.pdf") == "Dokument 0815"
+    assert ablage.nur_zahlen("2025-06-17") and not ablage.nur_zahlen("Beleg 1")
+    v = erkennen.erkennen(tmp_path / "Fahrten 2025.xlsx", Mandant(), None)
+    assert v.hinweise == [erkennen.EXCEL_HINWEIS] and not v.sicher and ablage.dateiname(v) == "Fahrten 2025"
+    assert ablage.dateiname(erkennen.Vorschlag(Path("2025.xlsx"))) == "2025"  # auch dann nicht umbenennen
 
 
 def test_lernt_aus_korrektur(monkeypatch, tmp_path):

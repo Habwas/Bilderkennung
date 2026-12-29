@@ -303,13 +303,13 @@ class Fenster(ttk.Window):
                         else:
                             p.lernen(self.stopp.is_set)
                     if erweiterung:
-                        m = self.auswahl_holen(p, m)
+                        m = self.auswahl_holen(p, self.mandant_holen(p, m, portal, auftraege))
                     self.portal_lesen(p, m, Path(ordner))
                     self.post.put(("portal_bereit", None))
                     was = self.naechster(p, auftraege)
                     while was[0] in ("einsortieren", "anhalten"):
                         if was[0] == "einsortieren":
-                            self.portal_einsortieren(portal, p, was[1])
+                            self.portal_einsortieren(portal, p, was[1], m)
                         was = self.naechster(p, auftraege)
                     break
             except (portal.PortalFehler, erkennen.KiFehler) as e:
@@ -333,6 +333,34 @@ class Fenster(ttk.Window):
         bericht.schritt("weiter")
         return auftraege.get()
 
+    def mandant_holen(self, p, m: mandant.Mandant, portal, auftraege: queue.Queue) -> mandant.Mandant:
+        """Der Name oben in der Seite. Er zählt mehr als die Auswahl im Programm, denn dort liegen die Belege."""
+        self.post.put(("status", "Der Name des Mandanten wird aus ADDISON gelesen …"))
+        try:
+            funde = p.mandanten_im_kopf()
+        except Exception as e:  # ohne Namen geht es wie bisher weiter
+            bericht.schreiben("Mandant nicht gelesen", e, p.kontext.pages, klartext=type(e).__name__ == "PortalFehler")
+            return m
+        if not funde:
+            bericht.schreiben("Oben in der Seite steht kein Name", seiten=p.kontext.pages)
+            return m
+        # Es könnte auch der angemeldete Mitarbeiter sein: beim ersten Mal fragen und die Stelle merken
+        if len(funde) > 1 or portal.einstellungen().get("kopf") not in funde[0]["auch"]:
+            self.post.put(("mandant_waehlen", (auftraege, funde)))
+            antwort = self.naechster(p, auftraege)
+            if antwort[0] == "ende":
+                auftraege.put(antwort)  # das Fenster wird gerade geschlossen, das gilt weiter
+            funde = [funde[antwort[1]]] if antwort[0] == "gewaehlt" and antwort[1] is not None else []
+            if funde:
+                portal.merken(kopf=funde[0]["merkmal"])
+        if not funde:
+            return m
+        name, ehegatte = funde[0]["name"], funde[0]["ehegatte"]
+        bekannt = next((x for x in mandant.alle() if erkennen.passt(x.name, name)), None)
+        m = replace(bekannt, ehegatte=ehegatte or bekannt.ehegatte) if bekannt else mandant.Mandant(name, ehegatte)
+        self.post.put(("mandant", m))
+        return m
+
     def auswahl_holen(self, p, m: mandant.Mandant) -> mandant.Mandant:
         """Kinder, Konten und Objekte so, wie ADDISON sie anbietet. Gilt nur für diesen Lauf, gespeichert wird nichts."""
         self.post.put(("status", "Kinder, Konten und Objekte werden aus ADDISON gelesen …"))
@@ -354,7 +382,9 @@ class Fenster(ttk.Window):
             if self.stopp.is_set():
                 break
             self.post.put(("status", f"{i} von {len(namen)}: {name} wird gelesen …"))
-            if namen.count(name) > 1:
+            if Path(name).suffix.lower() in erkennen.EXCEL:
+                v = erkennen.Vorschlag(Path(name), hinweise=[erkennen.EXCEL_HINWEIS])
+            elif namen.count(name) > 1:
                 v = erkennen.Vorschlag(Path(name), hinweise=["Mehrere Belege heißen gleich, bitte in ADDISON von Hand"])
             else:
                 try:
@@ -370,15 +400,19 @@ class Fenster(ttk.Window):
                         v.hinweise.append(f"Gleicher Inhalt wie {namen[int(vorher.stem) - 1]}")
             self.post.put(("vorschlag", (v, name)))
 
-    def portal_einsortieren(self, portal, p, belege: list[tuple]) -> None:
-        if hasattr(p, "vorne"):
-            p.vorne()
+    def portal_einsortieren(self, portal, p, belege: list[tuple], m: mandant.Mandant) -> None:
+        if hasattr(p, "bereitmachen"):
+            p.bereitmachen()
         zeilen, vergeben, fehler, folge = [], {n.lower() for n in p.namen()}, 0, 0
         for i, (zeile, name, neu, schluessel, wer) in enumerate(belege, 1):
             if self.stopp.is_set():
                 break
             self.post.put(("status", f"{i} von {len(belege)}: {neu} wird einsortiert …"))
             k = kategorien.NACH_SCHLUESSEL[schluessel]
+            if k.je in FELD:  # „Paul Mustermann“ eingetippt, in ADDISON heißt er nur „Paul“
+                moeglich = getattr(m, FELD[k.je])
+                if wer not in moeglich and len(gleich := [x for x in moeglich if k.je != "objekt" and erkennen.passt(x, wer)]) == 1:
+                    wer = gleich[0]
             jetzt, einmalig, nr = name, neu, 2
             while any(v.rsplit(".", 1)[0] == einmalig.lower() or v == einmalig.lower() for v in vergeben - {name.lower()}):
                 einmalig, nr = f"{neu} ({nr})", nr + 1
@@ -414,7 +448,7 @@ class Fenster(ttk.Window):
         if self.probe.get():
             bereit = bereit[:1]
         if not messagebox.askyesno("Einsortieren", f"{len(bereit)} Beleg(e) {f"von „{self.m.name}“ " if self.m.name else "beim gerade geöffneten Mandanten "}in ADDISON Direkt umbenennen und verschieben?\n\n"
-                                   f"{offen} ungeprüfte bleiben, wo sie sind. Im Browser muss noch derselbe Ordner offen sein. Bitte dort nicht klicken, solange es läuft."):
+                                   f"{offen} ungeprüfte bleiben, wo sie sind. Im Browser muss noch derselbe Ordner offen sein. Du kannst nebenbei weiterarbeiten und Edge auch minimieren. Bitte nur in diesem ADDISON-Tab nicht klicken, solange es läuft."):
             return
         self.stopp.clear()
         self.balken.configure(value=0, maximum=len(bereit))
@@ -459,6 +493,11 @@ class Fenster(ttk.Window):
                 self.status.set(inhalt)
             elif art == "auswahl":
                 self.m = inhalt
+            elif art == "mandant":
+                self.m, self.gelesen_fuer = inhalt, inhalt.name
+                self.wahl.set(inhalt.name + (f" und {inhalt.ehegatte}" if inhalt.ehegatte else ""))
+            elif art == "mandant_waehlen":
+                self.mandant_waehlen(*inhalt)
             elif art == "anzahl":
                 self.balken.configure(value=0, maximum=max(1, inhalt))
             elif art == "frage":
@@ -490,7 +529,7 @@ class Fenster(ttk.Window):
             elif art == "vorschlag":
                 inhalt, name = inhalt if isinstance(inhalt, tuple) else (inhalt, None)
                 zeile = self.liste.insert("", "end")
-                self.eintraege[zeile] = {"v": inhalt, "name": ablage.dateiname(inhalt), "geprueft": inhalt.sicher, "portal": name}
+                self.eintraege[zeile] = {"v": inhalt, "name": ablage.dateiname(inhalt, name or ""), "geprueft": inhalt.sicher, "portal": name}
                 self.zeigen(zeile)
                 self.balken.step(0.999)
             else:
@@ -504,6 +543,24 @@ class Fenster(ttk.Window):
         else:
             self.gemeldet = False
         self.after(200, self.abholen)
+
+    def mandant_waehlen(self, auftraege: queue.Queue, funde: list[dict]) -> None:
+        f = ttk.Toplevel(title="Welcher Mandant ist offen?")
+        f.transient(self)
+        r = ttk.Frame(f, padding=14)
+        r.pack(fill="both", expand=True)
+        ttk.Label(r, wraplength=420, justify="left", text="Das steht oben in der ADDISON-Seite. Was davon ist der Mandant, nicht du selbst? "
+                  "Das Programm merkt sich die Stelle und fragt dann nicht mehr.").pack(anchor="w", pady=(0, 10))
+
+        def fertig(nr: int | None) -> None:
+            f.destroy()
+            auftraege.put(("gewaehlt", nr))
+
+        for i, x in enumerate(funde[:8]):
+            ttk.Button(r, text=x["name"] + (f" und {x['ehegatte']}" if x["ehegatte"] else ""), command=lambda i=i: fertig(i)).pack(fill="x", pady=2)
+        ttk.Button(r, text="Keiner davon", command=lambda: fertig(None), bootstyle="secondary").pack(fill="x", pady=(10, 0))
+        f.protocol("WM_DELETE_WINDOW", lambda: fertig(None))
+        f.grab_set()
 
     def bericht_zeigen(self) -> None:
         if bericht.DATEI.exists():
@@ -539,6 +596,9 @@ class Fenster(ttk.Window):
     def bestaetigen(self) -> None:
         offen = 0
         for zeile in self.liste.selection():
+            if self.ist_excel(self.eintraege[zeile]):
+                messagebox.showinfo("Geprüft", erkennen.EXCEL_HINWEIS)
+                continue
             if ablage.zielordner(self.eintraege[zeile]["v"]) == (ablage.PRUEFEN,):
                 offen += 1
                 continue
@@ -547,6 +607,10 @@ class Fenster(ttk.Window):
             self.zeigen(zeile)
         if offen:
             messagebox.showinfo("Geprüft", f"Bei {offen} Datei(en) fehlt noch der Bereich. Bitte über „Ändern“ wählen.")
+
+    @staticmethod
+    def ist_excel(e: dict) -> bool:
+        return any(Path(n).suffix.lower() in erkennen.EXCEL for n in (e["v"].datei.name, e.get("portal") or ""))
 
     @staticmethod
     def lernen(v: erkennen.Vorschlag) -> None:
@@ -563,6 +627,9 @@ class Fenster(ttk.Window):
             return
         zeile = self.liste.selection()[0]
         e, m = self.eintraege[zeile], self.m
+        if self.ist_excel(e):
+            messagebox.showinfo("Ändern", erkennen.EXCEL_HINWEIS)
+            return
         v = e["v"]
         f = ttk.Toplevel(title=v.datei.name)
         f.transient(self)
@@ -621,6 +688,9 @@ class Fenster(ttk.Window):
             moeglich, gehoert = auswahl(k), wer.get().strip()
             if not ablage.sauber(name.get()) or not k:
                 messagebox.showinfo("Ändern", "Bitte Name und Bereich ausfüllen.", parent=f)
+                return
+            if ablage.nur_zahlen(name.get()):
+                messagebox.showinfo("Ändern", "Der Name darf nicht nur aus Zahlen bestehen.", parent=f)
                 return
             if k.je and not gehoert:
                 messagebox.showinfo("Ändern", f"Es fehlt noch: {FRAGEN[k.je][0]}\n\n{hinweis.cget('text')}", parent=f)

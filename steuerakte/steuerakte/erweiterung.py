@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import bericht, kategorien
 from .erkennen import ENDUNGEN
+from .mandant import aus_titel
 from .portal import _ENDUNG, PortalFehler, _eng, auswahl_finden, einstellungen, merken, stufen_von, ziel_finden
 
 ORDNER = Path(__file__).resolve().parent.parent / "edge_erweiterung"
@@ -134,7 +135,7 @@ class Erweiterung:
         self.begonnen = True
         self.ruf("hinweis", "")
         bericht.schritt("Erweiterung verbunden")
-        self.vorne()
+        self.bereitmachen()
 
     def schliessen(self) -> None:
         try:  # nur die eigene Datei: Ein neuer Lauf kann seine schon hingelegt haben
@@ -151,12 +152,21 @@ class Erweiterung:
         self.server.server_close()
 
     def vorne(self) -> None:
-        """Holt die Seite in Edge nach vorn. Verdeckte Seiten werden gebremst."""
+        """Holt die Seite in Edge nach vorn, wenn der Mensch dort etwas tun muss."""
         try:
             ctypes.windll.user32.AllowSetForegroundWindow(-1)  # Edge darf sich nach vorn stellen
         except (AttributeError, OSError):
             pass
         self._auftrag(was="vorne")
+
+    def bereitmachen(self) -> None:
+        """Lässt die Seite auch verdeckt oder minimiert weiterlaufen. Geht das nicht, muss sie nach vorn."""
+        if self._auftrag(was="hintergrund"):
+            bericht.schritt("Seite läuft im Hintergrund weiter")
+            return
+        bericht.schritt("Hintergrund geht nicht, Seite muss sichtbar bleiben")
+        self.vorne()
+        self.ruf("hinweis", "Bitte dieses Fenster sichtbar lassen, solange das Programm arbeitet.")
 
     def aufraeumen(self, alter: float = LIEGEN_LASSEN) -> None:
         """Löscht die eigenen Downloads. Was Adobe noch offen hält, kommt beim nächsten Mal dran."""
@@ -227,6 +237,8 @@ class Erweiterung:
         self.ruf("gelernt")  # ab hier hört die Seite auf Klicks
         if self.ruf("menue_da", "Verschieben"):
             self.ruf("escape")  # zu früh geöffnet: schließen, damit der nächste Klick zählt
+        if not self._liste():
+            self.vorne()  # hier muss der Mensch etwas anklicken
         sagen("Bitte den Kunden und den Ordner „Sonstiges“ öffnen. Es geht dann von selbst weiter. Falls nicht: einmal auf die drei Punkte (⋮) eines Belegs klicken."
               if bekannt else "Bitte jetzt bei einem Beleg einmal auf die drei Punkte (⋮) klicken.")
         start, berichte, erinnert = time.monotonic(), 0, False
@@ -448,6 +460,19 @@ class Erweiterung:
         if not treffer[-1]:
             return "Der Unterordner steht nicht in der Liste „Verschieben“."
         return "Der Bereich ist in der Liste „Verschieben“ nicht eindeutig zu finden."
+
+    def mandanten_im_kopf(self) -> list[dict]:
+        """Wer oben in der Seite als Mandant stehen könnte: {"name", "ehegatte", "merkmal"}. Nur einer: dann ist er es."""
+        funde: dict[tuple[str, str], dict] = {}
+        for r in sorted(self.ruf("kopf", self.punkte), key=lambda r: r["rahmen"]):
+            for t in r["wert"]:
+                if wer := aus_titel(t["text"]):
+                    funde.setdefault(wer, {"name": wer[0], "ehegatte": wer[1], "merkmal": t["merkmal"], "auch": []})["auch"].append(t["merkmal"])
+        alle = list(funde.values())
+        gemerkt = einstellungen().get("kopf", "")
+        bekannt = [f for f in alle if gemerkt and gemerkt in f["auch"]]
+        bericht.schritt(f"Kopfzeile: {len(alle)} mögliche Namen, davon {len(bekannt)} an der bekannten Stelle")
+        return bekannt if len(bekannt) == 1 else alle
 
     def auswahl(self, namen: list[str]) -> dict[str, list[str]]:
         """Öffnet bei einem Beleg die Liste „Verschieben“, liest Kinder, Konten und Objekte und bricht wieder ab."""

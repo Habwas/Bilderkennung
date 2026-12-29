@@ -32,6 +32,8 @@ FAELLE = [
     ("versicherung", "HUK-COBURG\n\n" + AN + "Coburg, 05.12.2024\nBeitragsrechnung zur Privat-Haftpflichtversicherung\nVersicherungszeitraum 01.01.2025 bis 31.12.2025\nJahresbeitrag 68,40 EUR", "vorsorge", "", False),
     ("elterngeld", "Landratsamt Zwickau, Elterngeldstelle\n\nErika Mustermann\n\nZwickau, 15.01.2026\nBescheinigung für das Finanzamt nach § 32b EStG\nIm Jahr 2025 gezahltes Elterngeld: 5.400,00 EUR", "progression", "", False),
     ("werbung", "Möbelhaus Beispiel\n\nLiebe Familie Mustermann,\nnur bis 30.08.2025: 20 % Rabatt auf alle Sofas!\nBesuchen Sie uns in Zwickau. Gutschein ausschneiden und mitbringen.", "nicht_relevant", "", False),
+    ("20250412", "REWE Markt GmbH\nHauptstr. 5, 08056 Zwickau\nUID Nr. DE812706034\n\nMilch 1,19 B\nBrot 2,49 B\nBananen 1,87 B\nShampoo 2,95 A\n\nSUMME EUR 8,50\nGeg. BAR 10,00\nRückgeld 1,50\n12.04.2025 17:42 Bon-Nr. 4711 Markt 0815 Kasse 3\nVielen Dank für Ihren Einkauf", "nicht_relevant", "", True),
+    ("IMG_2207", "Thalia Bücher GmbH\nInnere Schneeberger Str. 14, 08056 Zwickau\n\nFachbuch Lohnabrechnung in der Praxis 49,90\nSUMME EUR 49,90\nKartenzahlung girocard\n03.05.2025 11:20 Bon 2207 Kasse 1\nEs bediente Sie: Kasse 1", "arbeit_werbungskosten", "", True),
 ]
 
 
