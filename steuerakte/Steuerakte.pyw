@@ -529,6 +529,7 @@ class Fenster(ttk.Window):
             elif art == "vorschlag":
                 inhalt, name = inhalt if isinstance(inhalt, tuple) else (inhalt, None)
                 zeile = self.liste.insert("", "end")
+                self.schon_beantwortet(inhalt)
                 self.eintraege[zeile] = {"v": inhalt, "name": ablage.dateiname(inhalt, name or ""), "geprueft": inhalt.sicher, "portal": name}
                 self.zeigen(zeile)
                 self.balken.step(0.999)
@@ -574,6 +575,16 @@ class Fenster(ttk.Window):
         self.status.set("Im Programm ist ein Fehler aufgetreten. Näheres im Fehlerbericht.")
 
     # --- Prüfen ---
+
+    def schon_beantwortet(self, v: erkennen.Vorschlag) -> bool:
+        """Wurde für diesen Menschen in dieser Liste schon gesagt, ob er Mandant oder Ehegatte ist? Dann gilt das hier auch."""
+        person = v.gelesen.get("person", "")
+        if not any(h.startswith(erkennen.WESSEN) for h in v.hinweise) or not erkennen.ganzer_name(person):
+            return False
+        if (wer := self.personen.get(erkennen.normal(person))) is None:
+            return False
+        erkennen.wessen_klar(v, wer)
+        return True
 
     def zeigen(self, zeile: str) -> None:
         e = self.eintraege[zeile]
@@ -670,7 +681,7 @@ class Fenster(ttk.Window):
             hinweis.grid(row=3, column=1, sticky="w")
             wer.configure(values=list(moeglich), state="normal" if frei else "readonly")
             # Nichts vorbelegen, was nur geraten wäre
-            offen = not frei and any("Ehegatte?" in h for h in v.hinweise) and not e["geprueft"] or frei and v.wer == "ehegatte"
+            offen = not frei and any(h.startswith(erkennen.WESSEN) for h in v.hinweise) and not e["geprueft"] or frei and v.wer == "ehegatte"
             gleiche_art = (alt := kategorien.NACH_SCHLUESSEL.get(v.kategorie)) is not None and alt.je == k.je
             wer.set("" if offen or not gleiche_art else next((t for t, w in moeglich.items() if w == v.wer), v.wer if frei else ""))
             if frei and not wer.get():  # erst der Beleg, dann das Einzige, was es gibt
@@ -697,12 +708,19 @@ class Fenster(ttk.Window):
                 return
             if k.je in FELD and gehoert not in moeglich:  # beim nächsten Beleg steht der Name zur Auswahl
                 self.m = replace(self.m, **{FELD[k.je]: [*getattr(self.m, FELD[k.je]), gehoert]})
+            andere = []
             if k.je == "person" and v.gelesen.get("person"):  # derselbe Name ist beim nächsten Beleg schon ausgewählt
                 self.personen[erkennen.normal(v.gelesen["person"])] = moeglich[gehoert]
+                andere = [z for z, x in self.eintraege.items() if z != zeile and not x["geprueft"] and self.schon_beantwortet(x["v"])]
             v.kategorie, v.wer = k.schluessel, moeglich.get(gehoert, gehoert if k.je and k.je != "person" else "")
             e.update(name=ablage.sauber(name.get()), geprueft=True)
             self.lernen(v)
             self.zeigen(zeile)
+            for z in andere:  # dieselbe Frage nicht bei jedem Beleg wieder stellen
+                self.eintraege[z]["geprueft"] = self.eintraege[z]["v"].sicher
+                self.zeigen(z)
+            if andere:
+                self.status.set(f"Auch bei {len(andere)} weiteren Belegen von „{v.gelesen['person']}“ übernommen.")
             f.destroy()
 
         self.felder = {"bereich": bereich, "wer": wer, "frage": frage, "hinweis": hinweis, "wechsel": gewechselt, "fertig": uebernehmen}  # für den Test

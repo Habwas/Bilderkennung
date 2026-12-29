@@ -242,20 +242,35 @@ def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> l
     return [x for x in treffer if not (nummer(x) and nummer(gelesen))]
 
 
+WESSEN = "Mandant oder Ehegatte?"
+_ANREDEN = {"familie", "eheleute", "herr", "herrn", "frau"}
+
+
+def ganzer_name(person: str) -> bool:
+    """Vor- und Nachname. „Familie Mustermann“ oder „Mustermann“ sagt nicht, wer von beiden gemeint ist."""
+    return len(set(_woerter(person)) - _ANREDEN) >= 2
+
+
+def wessen_klar(v: Vorschlag, wer: str) -> None:
+    v.wer, v.hinweise = wer, [h for h in v.hinweise if not h.startswith(WESSEN)]
+
+
 def zuordnen(k: kategorien.Kategorie, m: Mandant, text: str, gelesen: dict[str, str], absender: str) -> tuple[str, str]:
     """(wer, Hinweis) für Bereiche, die es je Person, Kind, Objekt oder Konto gibt. gelesen: geprüfte Angaben aus dem Beleg."""
     person = gelesen.get("person", "")
     if k.je == "person":
         if not m.name:  # ohne angelegten Mandanten ist nicht bekannt, ob es ein Paar ist
-            return "", "Mandant oder Ehegatte?"
+            return "", f"{WESSEN} Es ist kein Mandant bekannt"
         if not m.ehegatte:
             # Nennt der Beleg jemand anderen, könnte es ein Ehegatte sein, der auf der Seite nicht steht
-            return ("", "Mandant oder Ehegatte?") if person and not passt(m.name, person) else ("", "")
+            return ("", f"{WESSEN} Im Beleg steht „{person}“, bekannt ist nur „{m.name}“") if person and not passt(m.name, person) else ("", "")
         # Bei Paaren steht oft beides im Text: zuerst zählt, wen die KI als betroffene Person gelesen hat.
         treffer = [w for w, n in (("", m.name), ("ehegatte", m.ehegatte)) if person and passt(n, person)]
         if len(treffer) != 1:
             treffer = [w for w, n in (("", m.name), ("ehegatte", m.ehegatte)) if _mensch_da(n, text)]
-        return (treffer[0], "") if len(treffer) == 1 else ("", "Mandant oder Ehegatte?")
+        if len(treffer) == 1:
+            return treffer[0], ""
+        return "", f"{WESSEN} " + ("Im Beleg stehen beide" if treffer else f"Im Beleg steht nur „{person}“" if person else "Im Beleg steht keiner von beiden mit ganzem Namen")
     if k.je == "konto":
         treffer = konto_finden(m.konten, text, absender, gelesen.get("konto", ""))
     elif k.je == "kind":

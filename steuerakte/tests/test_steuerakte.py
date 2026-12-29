@@ -64,7 +64,7 @@ def test_kind_konto_person():
     assert deuten("ING Nr. 80 0123 4711", bereich="kapital_ertraege").wer == "ING Depot 4711"
     assert deuten("ING Nr. 80 0123 4712", bereich="kapital_ertraege").wer == ""
     assert deuten("DRK Erika Mustermann", bereich="arbeit_einnahmen").wer == "ehegatte"
-    assert "Mandant oder Ehegatte?" in deuten("DRK Familie Mustermann", bereich="arbeit_einnahmen").hinweise
+    assert any(h.startswith(erkennen.WESSEN) for h in deuten("DRK Familie Mustermann", bereich="arbeit_einnahmen").hinweise)
 
 
 def test_ohne_mandant():
@@ -148,6 +148,28 @@ def test_fenster_aendern(monkeypatch, tmp_path):
         d["wer"].set("ING 1")
         d["fertig"]()
         assert (v.kategorie, v.wer, f.m.konten) == ("kapital_ertraege", "ING 1", ["ING 1"])
+
+        # Einmal beantwortet gilt für alle Belege desselben Menschen, auch für später gelesene, aber nicht für andere
+        def beleg(name, person, *mehr):
+            x = modul.erkennen.Vorschlag(Path(name), kategorie="arbeit_einnahmen", hinweise=[f"{modul.erkennen.WESSEN} …", *mehr], gelesen={"person": person})
+            f.post.put(("vorschlag", (x, name)))
+            f.abholen()
+            return x, f.liste.get_children()[-1]
+
+        erster, zeile = beleg("1.pdf", "Erika Mustermann")
+        (gleich, z1), (offen, z2) = beleg("2.pdf", "ERIKA Mustermann"), beleg("3.pdf", "Erika Mustermann", "Art unklar")
+        (fremd, z3), (familie, z4) = beleg("4.pdf", "Max Mustermann"), beleg("5.pdf", "Familie Mustermann")
+        f.liste.selection_set(zeile)
+        f.aendern()
+        f.felder["wer"].set(modul.EHEGATTE)
+        f.felder["fertig"]()
+        assert (gleich.wer, gleich.hinweise, f.eintraege[z1]["geprueft"]) == ("ehegatte", [], True)
+        assert (offen.wer, offen.hinweise, f.eintraege[z2]["geprueft"]) == ("ehegatte", ["Art unklar"], False)
+        assert not f.eintraege[z3]["geprueft"] and fremd.wer == "" and not f.eintraege[z4]["geprueft"]
+        spaeter, z5 = beleg("6.pdf", "Erika Mustermann")
+        assert spaeter.wer == "ehegatte" and f.eintraege[z5]["geprueft"]
+        f.personen["familie mustermann"] = ""
+        assert not f.eintraege[beleg("7.pdf", "Familie Mustermann")[1]]["geprueft"]
     finally:
         f.destroy()
 
@@ -193,7 +215,7 @@ def test_vorname_genuegt():
     assert (zweiter.wer, zweiter.sicher) == ("ehegatte", True)
     # Auf der Seite steht nur einer, der Beleg nennt jemand anderen: nicht still dem Mandanten zuordnen
     fremd = v("arbeit_einnahmen", "Max Mustermann Erika Mustermann", m=Mandant("Max Mustermann"), person="Erika Mustermann")
-    assert fremd.hinweise == ["Mandant oder Ehegatte?"]
+    assert fremd.hinweise == ["Mandant oder Ehegatte? Im Beleg steht „Erika Mustermann“, bekannt ist nur „Max Mustermann“"]
 
 
 def test_keine_unnoetigen_hinweise(monkeypatch, tmp_path):
