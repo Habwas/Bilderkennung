@@ -1,16 +1,106 @@
 // Liest Programmdateien nur als Daten. Kein fremder Code wird ausgeführt. C# 5, damit Windows PowerShell 5.1 es übersetzen kann.
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace AddisonLesen
 {
+    public class Datei
+    {
+        public string Pfad, Name, Endung, Firma = "", Version = "", Was = ""; public long Groesse; public bool Eigen;
+    }
+
+    // Arbeitet mit mehreren Fäden im Hintergrund. Hängt eine Datei im Netz, läuft der Rest weiter und das Programm wartet nicht darauf.
+    public class Arbeit<T>
+    {
+        readonly ConcurrentQueue<T> offen = new ConcurrentQueue<T>(); int rest; volatile bool stopp; Action<T> tun;
+        readonly ConcurrentDictionary<int, string> gerade = new ConcurrentDictionary<int, string>();
+        public int Erledigt; public ConcurrentQueue<string> Probleme = new ConcurrentQueue<string>();
+        public bool Fertig { get { return Thread.VolatileRead(ref rest) == 0; } }
+        public bool Gestoppt { get { return stopp; } }
+        public string[] Gerade { get { return gerade.Values.ToArray(); } }
+        public void Dazu(T x) { Interlocked.Increment(ref rest); offen.Enqueue(x); }
+        public void Stopp() { stopp = true; }
+        public void Start(int faeden, Action<T> was)
+        {
+            tun = was;
+            for (int i = 0; i < faeden; i++) { var f = new Thread(Lauf, 4 << 20); f.IsBackground = true; f.Start(); }
+        }
+        void Lauf()
+        {
+            int ich = Thread.CurrentThread.ManagedThreadId;
+            while (!stopp && !Fertig)
+            {
+                T x; if (!offen.TryDequeue(out x)) { Thread.Sleep(10); continue; }
+                gerade[ich] = x is Datei ? ((Datei)(object)x).Pfad : x.ToString();
+                try { tun(x); } catch (Exception f) { Probleme.Enqueue(gerade[ich] + ": " + f.Message); }
+                string weg; gerade.TryRemove(ich, out weg);
+                Interlocked.Increment(ref Erledigt); Interlocked.Decrement(ref rest);
+            }
+        }
+    }
+
+    public class Auflister
+    {
+        public Arbeit<string> Lauf = new Arbeit<string>(); public ConcurrentQueue<Datei> Dateien = new ConcurrentQueue<Datei>();
+        public int Anzahl, Uebersprungen; readonly ConcurrentDictionary<string, int> tiefen = new ConcurrentDictionary<string, int>();
+        public void Start(string[] ordner, string daten, string programm, int maxTiefe, int maxJeOrdner, int faeden)
+        {
+            var rd = new Regex(daten, RegexOptions.Compiled); var rp = new Regex(programm, RegexOptions.Compiled);
+            foreach (var o in ordner) { tiefen[o] = 0; Lauf.Dazu(o); }
+            Lauf.Start(faeden, o =>
+            {
+                int tiefe = tiefen[o], n = 0;
+                foreach (var f in new DirectoryInfo(o).EnumerateFileSystemInfos())
+                {
+                    if (Lauf.Gestoppt) return;
+                    if (++n > maxJeOrdner) { Lauf.Probleme.Enqueue("Nur die ersten " + maxJeOrdner + " Einträge gelesen: " + o); return; }
+                    if ((f.Attributes & FileAttributes.Directory) != 0)
+                    {
+                        if ((f.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        if (rd.IsMatch(f.Name)) { Interlocked.Increment(ref Uebersprungen); continue; }
+                        if (tiefe < maxTiefe) { tiefen[f.FullName] = tiefe + 1; Lauf.Dazu(f.FullName); }
+                    }
+                    else if (rp.IsMatch(f.Name))
+                    {
+                        Dateien.Enqueue(new Datei { Pfad = f.FullName, Name = f.Name, Endung = f.Extension.ToLowerInvariant(), Groesse = ((FileInfo)f).Length });
+                        Interlocked.Increment(ref Anzahl);
+                    }
+                }
+            });
+        }
+    }
+
+    public static class Parallel2
+    {
+        public static Arbeit<Datei> Versionen(Datei[] dateien, int faeden)
+        {
+            var a = new Arbeit<Datei>(); foreach (var d in dateien) a.Dazu(d);
+            a.Start(faeden, d =>
+            {
+                var v = FileVersionInfo.GetVersionInfo(d.Pfad);
+                d.Version = (v.FileVersion ?? "").Trim(); d.Was = (v.FileDescription ?? "").Trim(); d.Firma = (v.CompanyName ?? "").Trim();
+            });
+            return a;
+        }
+
+        public static Arbeit<Datei> Texte(Datei[] dateien, int faeden, ConcurrentDictionary<string, List<string>> ergebnis)
+        {
+            var a = new Arbeit<Datei>(); foreach (var d in dateien) a.Dazu(d);
+            a.Start(faeden, d => { ergebnis[d.Pfad] = Zeichenketten.Suchen(d.Pfad, d.Endung == ".exe"); });
+            return a;
+        }
+    }
+
     public static class Typbibliothek
     {
         [DllImport("oleaut32.dll", CharSet = CharSet.Unicode)]

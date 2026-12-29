@@ -7,7 +7,7 @@ Kennwörter, Benutzer-, Rechner- und Servernamen werden beim Schreiben ersetzt. 
 param(
     [string[]]$Ordner = @(),          # zusätzliche Programmordner, falls ADDISON nicht gefunden wird
     [string[]]$OhneLaufwerk = @('N'), # diese Laufwerke werden nie angefasst
-    [int]$Minuten = 15,               # Zeitgrenze je Abschnitt
+    [int]$Minuten = 5,                # Zeitgrenze je Abschnitt
     [string]$Ziel = '',               # wohin das Ergebnis kommt, sonst neben dieses Programm
     [switch]$OhneRegistry             # nur für Tests: allein die angegebenen Ordner ansehen
 )
@@ -22,7 +22,7 @@ catch { Write-Host "lesen.cs fehlt oder wird blockiert: $($_.Exception.Message)"
 
 $MARKE = '(?i)addison|wolters|kluwer|\bzmis\b|tse[:_ .-]?nit|\b10it|cs[:_ ]?plus|schleupen|aconnect|akte_shared|fastobjects|\bpoet\b'
 $MODUL = '(?i)^(abasic|afibu|akost|akanz|akanzlei|alohn)\.'
-$DATENORDNER = '(?i)^(db\d*|daten.*|data|.*_daten|belege.*|mandant.*|archiv.*|backup.*|sicherung.*|te?mp|cache|logs?|post(aus|ein)gang|dokumente|scans?|export|import|\$recycle\.bin|system volume information)$'
+$DATENORDNER = '(?i)^(db\d*|daten.*|data|.*_daten|belege.*|mandant.*|archiv.*|backup.*|sicherung.*|te?mp|cache|logs?|post(aus|ein)gang|dokumente|scans?|export|import|updates?.*|downloads?|setups?|servicereleases?|rollback|vorlagen|formulare|node_modules|jre.*|jdk.*|\$recycle\.bin|system volume information)$'
 $PROGRAMM = '(?i)\.(exe|dll|ocx|tlb|olb|ini|config|json|xml|xsd|wsdl|idl|h|chm|hlp|pdf|doc|docx|xls|xlsm|vbs|bas|cls|ps1|cmd|bat|reg|manifest)$'
 $FREMD = '(?i)^(microsoft|system|mscor|devexpress|infragistics|telerik|newtonsoft|log4net|nlog|castle|autofac|mfc\d|msvc|vcruntime|ucrtbase|api-ms-|stdole|ssce|sql(ce|ite|srv)|icudt|qt\d|libcef|chrome|npgsql|itext|aspose|syncfusion|crystal|grapecity|leadtools)'
 $FREMDFIRMA = '(?i)microsoft|developer express|devexpress|infragistics|telerik|progress software|apache|newtonsoft|syncfusion|aspose|sap |crystal|google|mozilla|oracle|postgres|intel|digia|qt company|grapecity|lead technologies'
@@ -56,7 +56,7 @@ function Leeren {
     }
     $script:puffer = @{}
 }
-function Kurzfassung([string]$t) { $script:kurz.Add($t); Write-Host "   $t" }
+function Kurzfassung([string]$t) { FortschrittWeg; $script:kurz.Add($t); Write-Host "   $t" }
 function Problem([string]$t) { $script:probleme.Add($t) }
 
 # Kennwörter in Befehlszeilen: /pwd:xyz, --token=xyz, Password xyz
@@ -84,12 +84,36 @@ function Wert([string]$name, $w) {
 function Schluesselname([string]$n) { [regex]::Replace($n, '\d{4,}', '<Zahl>') }
 
 $sw = [Diagnostics.Stopwatch]::new()
+# Eine Zeile, die sich selbst überschreibt, höchstens zweimal je Sekunde
+$script:gezeigt = [Diagnostics.Stopwatch]::StartNew()
+function Fortschritt([string]$t) {
+    if ($script:gezeigt.ElapsedMilliseconds -lt 500) { return }
+    $script:gezeigt.Restart(); $script:zeile = $true
+    $t = "   $([int]$sw.Elapsed.TotalSeconds) s  $t"; if ($t.Length -gt 110) { $t = $t.Substring(0, 107) + '...' }
+    Write-Host ("`r" + $t.PadRight(110)) -NoNewline -ForegroundColor DarkGray
+}
+function FortschrittWeg { if ($script:zeile) { Write-Host ("`r" + ' ' * 110 + "`r") -NoNewline; $script:zeile = $false } }
+# Wartet auf Hintergrundarbeit, aber nie länger als die Zeitgrenze
+function Warte($arbeit, [double]$minuten, [scriptblock]$text) {
+    $uhr = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $arbeit.Fertig) {
+        if ($uhr.Elapsed.TotalMinutes -gt $minuten) {
+            $arbeit.Stopp(); FortschrittWeg
+            Problem "Abgebrochen nach $minuten Minuten, Ergebnis unvollständig. Zuletzt: $(($arbeit.Gerade | Select-Object -First 3) -join ' ; ')"
+            Write-Host "   Zeitgrenze erreicht, es geht mit dem bisherigen Stand weiter." -ForegroundColor Yellow; break
+        }
+        Fortschritt (& $text); Start-Sleep -Milliseconds 100
+    }
+    FortschrittWeg
+    foreach ($p in @($arbeit.Probleme.ToArray()) | Select-Object -First 100) { Problem $p }
+}
 function ZeitUm { $sw.Elapsed.TotalMinutes -gt $Minuten }
 $script:nr = 0
 function Abschnitt([string]$titel, [scriptblock]$tun) {
     $script:nr++; $sw.Restart()
     Write-Host ("[{0,2}/13] {1}" -f $script:nr, $titel) -ForegroundColor Cyan
     try { & $tun } catch { Problem "$titel : $($_.Exception.Message) (Zeile $($_.InvocationInfo.ScriptLineNumber))"; Write-Host "   ging nicht: $($_.Exception.Message)" -ForegroundColor Yellow }
+    FortschrittWeg
     if (ZeitUm) { Problem "$titel : Zeitgrenze von $Minuten Minuten erreicht, Ergebnis unvollständig" }
     Leeren
 }
@@ -284,26 +308,18 @@ Abschnitt 'Programmordner bestimmen' {
 }
 
 Abschnitt 'Dateien auflisten' {
-    $gesehen = New-Object Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase); $weg = 0
-    foreach ($start in $script:wurzelordner) {
-        $stapel = New-Object Collections.Generic.Stack[object]; $stapel.Push(@($start, 0))
-        while ($stapel.Count -and -not (ZeitUm) -and $script:dateien.Count -lt 60000) {
-            $o, $tiefe = $stapel.Pop()
-            try { $di = New-Object IO.DirectoryInfo $o; $inhalt = $di.GetFileSystemInfos() } catch { Problem "Kein Zugriff: $o"; continue }
-            foreach ($f in $inhalt) {
-                if ($f.Attributes -band [IO.FileAttributes]::Directory) {
-                    if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                    if ($f.Name -match $DATENORDNER) { $weg++; continue }
-                    if ($tiefe -lt 8) { $stapel.Push(@($f.FullName, ($tiefe + 1))) }
-                }
-                elseif ($f.Name -match $PROGRAMM -and $gesehen.Add($f.FullName)) {
-                    $e = $f.Extension.ToLower(); $firma = ''; $version = ''; $was = ''
-                    if ($e -in '.exe', '.dll', '.ocx') { try { $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($f.FullName); $firma = "$($v.CompanyName)".Trim(); $version = "$($v.FileVersion)".Trim(); $was = "$($v.FileDescription)".Trim() } catch {} }
-                    $script:dateien.Add([pscustomobject]@{ Pfad = $f.FullName; Name = $f.Name; Endung = $e; Groesse = $f.Length; Firma = $firma; Version = $version; Was = $was
-                        Eigen = ($firma -match $MARKE) -or ($f.Name -notmatch $FREMD -and $firma -notmatch $FREMDFIRMA) })
-                }
-            }
-        }
+    if (-not $script:wurzelordner) { return }
+    $l = New-Object AddisonLesen.Auflister
+    $l.Start([string[]]$script:wurzelordner, $DATENORDNER, $PROGRAMM, 8, 20000, 8)
+    Warte $l.Lauf $Minuten { "$($l.Anzahl) Dateien in $($l.Lauf.Erledigt) Ordnern: $($l.Lauf.Gerade | Select-Object -First 1)" }
+    $script:dateien = @($l.Dateien.ToArray() | Sort-Object Pfad -Unique); $weg = $l.Uebersprungen
+    # Hersteller und Version nur dort nachschlagen, wo der Name nichts verrät, und Kopien derselben Datei nur einmal
+    $gruppen = @($script:dateien | Where-Object { $_.Endung -in '.exe', '.dll', '.ocx' -and $_.Name -notmatch $FREMD } | Group-Object { "$($_.Name)|$($_.Groesse)".ToLower() })
+    $erste = [AddisonLesen.Datei[]]@($gruppen | ForEach-Object { $_.Group[0] } | Sort-Object @{ e = { $_.Name -notmatch $ANBINDUNG } }, Name)
+    if ($erste) {
+        $v = [AddisonLesen.Parallel2]::Versionen($erste, 8)
+        Warte $v $Minuten { "Versionen: $($v.Erledigt) von $($erste.Count)" }
+        foreach ($g in $gruppen) { $g0 = $g.Group[0]; $g0.Eigen = $g0.Firma -match $MARKE -or $g0.Firma -notmatch $FREMDFIRMA; foreach ($f in $g.Group | Select-Object -Skip 1) { $f.Version = $g0.Version; $f.Firma = $g0.Firma; $f.Was = $g0.Was } }
     }
     # Dokumente und Tabellen können nach Mandanten heißen: nur Anleitungen und Beispiele nennen
     $frei = '(?i)aconnect|testimport|schnittstelle|\bapi\b|swagger|openapi|beispiel|sample|handbuch|anleitung|readme|boext|kostbuch|^(app)?settings|config'
@@ -312,10 +328,10 @@ Abschnitt 'Dateien auflisten' {
         Schreibe '05_Dateien.txt' "$($f.Pfad) | $($f.Groesse) | $($f.Version) | $($f.Firma) | $($f.Was)"
     }
     Schreibe '05_Dateien.txt' "`n$weg Datenordner übersprungen, $([int]$versteckt) Dokumente nur gezählt."
-    Kurzfassung "$($script:dateien.Count) Programmdateien, davon $(@($script:dateien | Where-Object { $_.Eigen -and $_.Endung -in '.exe','.dll','.ocx' }).Count) von ADDISON"
+    Kurzfassung "$($script:dateien.Count) Programmdateien, davon $(@($script:dateien | Where-Object { $_.Eigen }).Count) verschiedene von ADDISON"
 }
 
-$binaer = { $script:dateien | Where-Object { $_.Eigen -and $_.Endung -in '.exe', '.dll', '.ocx' } | Sort-Object @{ e = { $_.Name -notmatch $ANBINDUNG } }, Name }
+$binaer = { $script:dateien | Where-Object { $_.Eigen } | Sort-Object @{ e = { $_.Name -notmatch $ANBINDUNG } }, Name }
 
 Abschnitt 'COM-Befehle aus den Typbibliotheken' {
     if (-not $OhneRegistry -and $script:wurzelordner) {
@@ -329,11 +345,12 @@ Abschnitt 'COM-Befehle aus den Typbibliotheken' {
     Kurzfassung "$($script:klassen.Count) COM-Klassen registriert; Einstieg AddBOManager: $(if ($boman) { $boman -join ', ' } else { 'NICHT registriert' })"
 
     $pfade = New-Object Collections.Generic.List[string]; foreach ($p in $script:bibliotheken.Keys) { $pfade.Add($p) }
-    foreach ($f in $script:dateien) { if ($f.Endung -in '.tlb', '.olb' -or ($f.Eigen -and $f.Endung -in '.exe', '.dll', '.ocx')) { $pfade.Add($f.Pfad) } }
-    $fertig = New-Object Collections.Generic.HashSet[string]; $n = 0; $befehle = 0
+    foreach ($f in $script:dateien) { if ($f.Endung -in '.tlb', '.olb') { $pfade.Add($f.Pfad) } }; foreach ($f in & $binaer) { $pfade.Add($f.Pfad) }
+    $fertig = New-Object Collections.Generic.HashSet[string]; $n = 0; $i = 0; $befehle = 0
     foreach ($p in $pfade) {
         if (ZeitUm) { break }
         if (-not (Erlaubt $p)) { continue }
+        $i++; Fortschritt "$i von $($pfade.Count): $(Split-Path $p -Leaf)"
         try { $z = [AddisonLesen.Typbibliothek]::Lesen($p) } catch { Problem "Typbibliothek $p : $($_.Exception.Message)"; continue }
         if (-not $z -or -not $fertig.Add("$($z[0])|$($z.Count)")) { continue }
         $n++; $anz = @($z | Where-Object { $_ -match '^  #' }).Count; $befehle += $anz
@@ -347,6 +364,7 @@ Abschnitt 'DLL-Funktionen (Exporte)' {
     $script:net = New-Object Collections.Generic.List[object]; $n = 0
     foreach ($f in & $binaer) {
         if (ZeitUm) { break }
+        Fortschritt $f.Name
         try { $pe = [AddisonLesen.PE]::Lesen($f.Pfad) } catch { Problem "Exporte $($f.Pfad): $($_.Exception.Message)"; continue }
         if (-not $pe) { continue }
         if ($pe.DotNet) { $script:net.Add($f) }
@@ -361,6 +379,7 @@ Abschnitt 'DLL-Funktionen (Exporte)' {
 Abschnitt '.NET-Schnittstellen' {
     foreach ($f in $script:net) {
         if (ZeitUm) { break }
+        Fortschritt $f.Name
         $voll = $f.Name -match $ANBINDUNG
         $d = if ($voll) { '08_NET_Befehle.txt' } else { '08_NET_nur_Typnamen.txt' }
         try { Schreibe $d (@("`r`n######## $($f.Pfad) ($($f.Version))") + [AddisonLesen.DotNet]::Lesen($f.Pfad, $voll)) }
@@ -370,10 +389,12 @@ Abschnitt '.NET-Schnittstellen' {
 
 Abschnitt 'Server-Adressen, API-Pfade und Startschalter in den Programmen' {
     $urls = @{}
-    foreach ($f in & $binaer) {
-        if (ZeitUm) { break }
-        if ($f.Groesse -gt 200MB) { continue }
-        try { $t = [AddisonLesen.Zeichenketten]::Suchen($f.Pfad, $f.Endung -eq '.exe') } catch { Problem "Texte $($f.Pfad): $($_.Exception.Message)"; continue }
+    $liste = [AddisonLesen.Datei[]]@(& $binaer | Where-Object { $_.Groesse -le 100MB }); if (-not $liste) { return }
+    $texte = New-Object 'Collections.Concurrent.ConcurrentDictionary[string,Collections.Generic.List[string]]'
+    $a = [AddisonLesen.Parallel2]::Texte($liste, 4, $texte)
+    Warte $a $Minuten { "$($a.Erledigt) von $($liste.Count): $("$($a.Gerade | Select-Object -First 1)" -replace '^.*\\')" }
+    foreach ($f in $liste) {
+        $t = $null; if (-not $texte.TryGetValue($f.Pfad, [ref]$t)) { continue }
         $t = @($t | Where-Object { $_ -notmatch '(?i)://(www\.)?(w3\.org|schemas\.|[\w.]*(digicert|verisign|symantec|symcb|symcd|thawte|globalsign|sectigo|comodoca|usertrust|entrust|openxmlformats|xmlsoap)\.|purl\.org|go\.microsoft|ns\.adobe|docs\.oasis)' })
         $schalter = @($t | Where-Object { $_ -like 'SCHALTER *' } | Select-Object -First 80); $rest = @($t | Where-Object { $_ -notlike 'SCHALTER *' } | Select-Object -First 1500)
         foreach ($u in $rest) { if (-not $urls[$u]) { $urls[$u] = New-Object Collections.Generic.List[string] }; $urls[$u].Add($f.Name) }
@@ -406,7 +427,7 @@ Abschnitt 'Einstellungsdateien (nur Aufbau)' {
     }
     $n = 0; $script:cz = 0
     foreach ($f in $script:dateien | Where-Object { $_.Endung -in '.ini', '.config' -or $_.Name -match '(?i)^(app)?settings.*\.json$|config.*\.(json|xml)$' }) {
-        if (ZeitUm -or $n -ge 800) { break }
+        if ((ZeitUm) -or $n -ge 800) { break }
         if ($f.Groesse -gt 1MB) { continue }
         $n++; Schreibe $d "`r`n######## $($f.Pfad)"
         try {

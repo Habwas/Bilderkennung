@@ -3,7 +3,7 @@
 Findet heraus, über welche Befehle sich die installierte ADDISON-Software ansteuern lässt. Es wird nur gelesen: ADDISON wird nicht gestartet, die Datenbank nicht geöffnet, nichts wird verändert oder verschickt.
 
 1. Den ganzen Ordner `api_erkunden` auf den Rechner mit ADDISON kopieren. Es muss nichts installiert werden.
-2. `start.bat` doppelklicken und warten, bis „Fertig“ erscheint. Das kann je nach Installation einige Minuten dauern.
+2. `start.bat` doppelklicken und warten, bis „Fertig“ erscheint. Das kann einige Minuten dauern. Jeder Schritt zeigt an, woran er gerade arbeitet, und bricht nach 5 Minuten von selbst ab. Mehr Zeit geben: `start.bat -Minuten 20`.
 3. In die Dateien kurz hineinsehen, ob Namen oder Nummern von Mandanten darin stehen.
 4. Die Zip-Datei `Ergebnis ….zip` zurückbringen.
 
