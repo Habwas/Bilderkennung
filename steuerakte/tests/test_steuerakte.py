@@ -393,3 +393,51 @@ def test_ehegatte_gilt_fuer_die_liste(monkeypatch, tmp_path):
         assert not alle()  # nichts gespeichert
     finally:
         f.destroy()
+
+
+def test_kind_nur_mit_vorname():
+    def kita(m, kind="", text="Rechnung"):
+        a = {"art": "Kita-Beiträge", "absender": "Kita", "kind": kind, "bereich": "kind_betreuung"}
+        return erkennen.deuten(Path("a.pdf"), a, f"Kita {kind} {text} Max Mustermann", m)
+
+    m = Mandant("Max Mustermann", "Erika Beispiel", ["Paul Anton", "Anna", "Anna Lena", "Mia"])
+    for im_beleg, kind in (("Paul Mustermann", "Paul Anton"), ("Beispiel, Paul", "Paul Anton"), ("Mia Mustermann-Beispiel", "Mia"),
+                           ("Anna Mustermann", "Anna"), ("Anna-Lena Beispiel", "Anna Lena"), ("Mia", "Mia")):
+        v = kita(m, im_beleg)
+        assert (v.wer, v.hinweise) == (kind, []), im_beleg
+    # Die KI hat kein Kind gelesen: der Vorname neben einem Nachnamen der Eltern entscheidet
+    zwei = Mandant("Max Mustermann", "Erika Beispiel", ["Paul", "Mia"])
+    v = kita(zwei, text="Mia-Musterweg 3, Betreuung für Paul Beispiel,")
+    assert (v.wer, v.sicher) == ("Paul", True)
+    assert kita(Mandant("Max Mustermann", kinder=["Max", "Mia"])).wer == ""  # da steht nur der Vater
+    fremd = kita(zwei, "Paula Mustermann")  # Paula ist nicht Paul
+    assert fremd.wer == "" and fremd.hinweise == ["FEHLER: Kind nicht zuzuordnen, im Beleg steht „Paula Mustermann“"]
+    assert erkennen.ehegatte_finden(m := Mandant("Max Mustermann", kinder=["Paul Anton"]), [lohn("Paul Mustermann", m)]) == ""
+
+    # Der Nachname des Ehegatten wird erst später bekannt: noch einmal zuordnen
+    m = Mandant("Max Mustermann", kinder=["Paul Beispiel", "Mia"])
+    v = kita(m, text="für Paul Anton Beispiel und Familie Mia Fremd")
+    erkennen.mensch_pruefen(v, Mandant("Max Mustermann", "Erika Beispiel", m.kinder))
+    assert (v.wer, v.hinweise) == ("Paul Beispiel", [])
+
+
+def test_mehrere_belege_erst_nachsehen(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    alle_seiten = ["DRK Spende 50 EUR Max Mustermann", "DRK Erläuterungen zur Spende", "NABU Spende 20 EUR", "Kita Sonnenschein Beitrag für Paul"]
+    gefragt = []
+
+    def ergebnis(dokumente, n=4):
+        monkeypatch.setattr(erkennen, "seiten", lambda d, hoechstens=3: (alle_seiten[:n][:hoechstens], n))
+        ki = KiAttrappe()
+        ki.einordnen = lambda text: {"art": "Spendenbescheinigung", "absender": "DRK", "bereich": "spenden", "mehrere": True}
+        ki.ueberblick = lambda texte: gefragt.append(texte) or dokumente
+        return erkennen.erkennen(Path("a.pdf"), Mandant("Max Mustermann"), ki)
+
+    d = lambda seiten, absender, bereich="spenden", person="": {"seiten": seiten, "art": "Beleg", "absender": absender, "person": person, "bereich": bereich}
+    assert ergebnis([d("1-2", "DRK")], 2).sicher
+    assert ergebnis([d("1", "DRK"), d("2", "DRK")], 2).sicher  # Folgeseite
+    assert ergebnis([d("1-2", "DRK"), d("3", "NABU")], 3).sicher  # zwei Spenden gehören in denselben Ordner
+    v = ergebnis([d("1-2", "DRK"), d("4", "Kita Sonnenschein", "kind_betreuung")])
+    assert v.hinweise[0] == "FEHLER: 2 Belege in einer Datei, bitte trennen: Seite 1-2 Beleg DRK; Seite 4 Beleg Kita Sonnenschein"
+    assert gefragt[-1] == alle_seiten  # auch die Seiten, die sonst nicht gelesen werden
+    assert erkennen.MEHRERE in ergebnis([d("1", "Erfundene GmbH")]).hinweise and erkennen.MEHRERE in ergebnis([]).hinweise
