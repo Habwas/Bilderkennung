@@ -1,7 +1,7 @@
 // Kleine, sofort fertige Handgriffe in der Seite. Gewartet und entschieden wird im Programm.
 // Rückgabe null heißt: in diesem Rahmen gibt es das nicht.
-if (window.__steuerakteStand !== '1.6') {
-  window.__steuerakteStand = '1.6';
+if (window.__steuerakteStand !== '1.7') {
+  window.__steuerakteStand = '1.7';
   const ERLAUBT = ['Verschieben', 'Herunterladen'];  // nichts anderes wird je in einem Menü angeklickt
   // Hinweis, Menüs und im Beleghub Navigation, Ordnertitel und Belege: „Ohne Zuordnung“ ist kein Mandant
   const NICHT_KOPF = '#steuerakte-hinweis,[role=menu],[role=dialog],[data-testid=navigation-rail],[data-testid=category-header],[data-testid=after-sorting-control],[data-testid=receipt-view]';
@@ -62,6 +62,15 @@ if (window.__steuerakteStand !== '1.6') {
     for (const k of e.classList) if (!/(active|focus|hover|open|select|press|visited|ripple|highlight|current|checked|expand|upgraded|\d{3,})/i.test(k)) s += '.' + CSS.escape(k);
     return s;
   };
+  // Kanzleiseite: Mandantenliste und Mappen der Digitalen Steuerakte
+  const setzen = (e, wert) => {
+    e.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, wert);
+    for (const n of ['input', 'change']) e.dispatchEvent(new Event(n, {bubbles: true}));
+  };
+  const nummernfilter = () => { const f = alle('.k-filter-row input[type=text]'); return f.find(e => /^(Nr|Nummer|Mandantennummer)\b/i.test(e.getAttribute('aria-label') || '')) || f[0] || null; };
+  const zeilenMit = nr => alle('.k-master-row').map(z => tief('*', z).find(e => da(e) && eigen(e) === nr)).filter(Boolean);
+  const mappen = () => alle('[data-envelope-id] [class*="_envelopeTitle_"]');
   let gelernt = null;
   let gedrueckt = 0;
   const merken = ev => {
@@ -127,6 +136,36 @@ if (window.__steuerakteStand !== '1.6') {
       }
       return aus.length ? aus.slice(0, 300) : null;
     },
+    // Kanzleiseite: Karte der geöffneten Akte, oben der Name und darunter die Mandantennummer
+    akte: () => {
+      const text = (k, s) => k.map(e => eng(e.innerText)).find(Boolean) || '';
+      const k = alle('.entitycard').filter(e => !e.querySelector('.entitycard'))
+        .map(e => ({name: text(alle('.primaryitem', e)), nummer: text(alle('.secondaryitem', e))})).filter(x => x.name && /^\d{1,10}$/.test(x.nummer));
+      return k.length === 1 ? k[0] : null;
+    },
+    kanzlei: () => {
+      if (!document.querySelector('uif-root')) return null;
+      const offen = alle('#dsa-checklist [class*="_bannerHeader_"]')[0];
+      return {liste: !!nummernfilter(), mappen: mappen().map(e => eng(e.innerText)), offen: offen ? eng(offen.innerText) : ''};
+    },
+    zur_liste: () => {
+      if (!document.querySelector('uif-root')) return null;
+      const m = location.hash.match(/\?.*$/);
+      location.hash = '#/PracticeManagement/clientReports/select-client/list' + (m ? m[0] : ''); return true;
+    },
+    liste_filtern: nr => {
+      const f = nummernfilter(); if (!f || !/^\d{1,10}$/.test(nr)) return null;
+      for (const s of alle('search-field input[type=search]')) if (s.value) setzen(s, '');
+      setzen(f, nr); return true;
+    },
+    liste_treffer: nr => nummernfilter() ? {zeilen: alle('.k-master-row').length, genau: zeilenMit(nr).length} : null,
+    liste_oeffnen: nr => { const z = zeilenMit(nr); if (z.length !== 1) return null; klick(z[0]); return true; },
+    akte_menue: t => {
+      const e = ['Übersicht', 'Digitale Steuerakte'].includes(t) && alle('.uif-tree-node-label').filter(x => eng(x.innerText) === t);
+      if (!e || e.length !== 1) return null;
+      klick(e[0]); return true;
+    },
+    mappe_oeffnen: t => { const e = mappen().filter(x => eng(x.innerText) === t); if (e.length !== 1) return null; klick(e[0]); return true; },
     karten: sel => { const k = karten(sel).map(x => x.name); return k.length ? k : null; },
     scrollen: sel => { const k = tief(sel); if (!k.length) return null; k.pop().scrollIntoView(); return true; },
     gelernt: () => { const g = gelernt; gelernt = null; return g; },

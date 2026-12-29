@@ -27,6 +27,8 @@ from .portal import _ENDUNG, PortalFehler, _eng, auswahl_finden, einstellungen, 
 
 ORDNER = Path(__file__).resolve().parent.parent / "edge_erweiterung"
 WARTEN = 10.0
+# Die drei Punkte in der Digitalen Steuerakte der Kanzleiseite (29.12.2026); passt es nicht mehr, wird wie bisher angelernt
+BEKANNT = '[class*="_previewItem_"] button[aria-haspopup="menu"]'
 LIEGEN_LASSEN = 90.0  # so lange bleibt ein Download liegen, weil Edge ihn oft gleich in Adobe öffnet
 VERLOREN = 45.0  # Sekunden ohne Lebenszeichen der Erweiterung
 
@@ -51,6 +53,7 @@ class Erweiterung:
         self.antworten: queue.Queue = queue.Queue()
         self.nummern, self.zuletzt, self.verbunden, self.zu, self.gruss = itertools.count(1), 0.0, threading.Event(), False, {}
         self._gefragt = False
+        self.nummer = ""  # gewünschte Mandantennummer; dann wird vor jedem Beleg geprüft, dass noch diese Akte offen ist
         # Eigene Downloads, die noch gelöscht werden müssen, auch vom letzten Mal: [Nummer, Datei, Zeitpunkt]
         self.geladen: list[list] = einstellungen().get("geladen", [])
         self.soll = json.loads((ORDNER / "manifest.json").read_text("utf-8"))["version"]
@@ -220,11 +223,90 @@ class Erweiterung:
                 return None
             time.sleep(0.25)
 
+    # --- Mandant nach Nummer öffnen (Kanzleiseite) ---
+
+    def _akte(self) -> str:
+        """Nummer der geöffneten Akte oder leer."""
+        r = self.ruf("akte")
+        return r[0]["wert"]["nummer"] if len(r) == 1 else ""
+
+    def _kanzlei(self) -> dict:
+        r = self.ruf("kanzlei")
+        return r[0]["wert"] if r else {}
+
+    def _richtige_akte(self) -> None:
+        if self.nummer and self._akte() != self.nummer:
+            raise PortalFehler(f"In Edge ist nicht mehr der Mandant {self.nummer} geöffnet.")
+
+    def oeffnen(self, nummer: str, jahr: str = "", melden=lambda text: None, sekunden: float = 120) -> None:
+        """Öffnet den Mandanten mit genau dieser Nummer und darin die Mappe des Jahres."""
+        self.nummer = nummer
+        ende, gesagt = time.monotonic() + sekunden, False
+        while not self._kanzlei():
+            if self.abbruch():
+                raise PortalFehler("Angehalten.")
+            if time.monotonic() > ende:
+                raise PortalFehler("Die Kanzleiseite von ADDISON ist in Edge nicht geöffnet.")
+            if not gesagt:
+                gesagt = True
+                melden("Bitte in Edge die Kanzleiseite von ADDISON mit der Mandantenliste öffnen. Beim ersten Mal dort auch auf das Symbol „Steuerakte sortieren“ klicken.")
+            time.sleep(1)
+            self._auftrag(was="tab_waehlen")
+        if self._akte() != nummer:
+            melden(f"Der Mandant {nummer} wird gesucht …")
+            bericht.schritt("Mandantenliste öffnen")
+            if not self._kanzlei().get("liste"):
+                self.ruf("zur_liste")
+            if not self._bis(lambda: self._kanzlei().get("liste"), 20):
+                raise PortalFehler("Die Mandantenliste ist nicht aufgegangen. Bitte in ADDISON von Hand öffnen und neu auf Start klicken.")
+            time.sleep(1)  # die Liste lädt nach dem Öffnen noch einmal
+            bericht.schritt("Mandantennummer filtern")
+            self.ruf("liste_filtern", nummer)
+
+            def treffer():  # 10023 findet auch 100234, es zählt nur die ganze Nummer; zweimal gleich heißt fertig gefiltert
+                a = self.ruf("liste_treffer", nummer)
+                time.sleep(0.6)
+                return a and a[0]["wert"]["genau"] == 1 and a == self.ruf("liste_treffer", nummer)
+
+            if not self._bis(treffer, 15):
+                raise PortalFehler(f"Die Mandantennummer {nummer} wurde nicht eindeutig gefunden. Bitte die Nummer prüfen und ob in der Mandantenliste "
+                                   "ein Filter gesetzt ist, zum Beispiel beim Status.")
+            self.ruf("liste_oeffnen", nummer)
+            if not self._bis(lambda: self._akte() == nummer, 20):
+                raise PortalFehler(f"Der Mandant {nummer} ist nicht aufgegangen.")
+        bericht.schritt("Mandant geöffnet")
+        self._mappe(jahr, melden)
+        self._richtige_akte()
+
+    def _mappe(self, jahr: str, melden) -> None:
+        offen = self._kanzlei().get("offen", "")
+        if offen and jahr and jahr in offen:
+            return
+        melden("Die Digitale Steuerakte wird geöffnet …")
+        if offen:  # über die Übersicht kommt man zurück zur Auswahl der Mappen
+            self.ruf("akte_menue", "Übersicht")
+            self._bis(lambda: not self._kanzlei().get("offen"), 10)
+        if not self._bis(lambda: self.ruf("akte_menue", "Digitale Steuerakte"), 15):
+            raise PortalFehler("Bei diesem Mandanten fehlt der Menüpunkt „Digitale Steuerakte“.")
+        mappen = self._bis(lambda: self._kanzlei().get("mappen"), 15)
+        if not mappen:
+            raise PortalFehler("Bei diesem Mandanten gibt es in der Digitalen Steuerakte keine Mappe.")
+        passend = [t for t in mappen if jahr in t]
+        passend = [t for t in passend if t.startswith("Einkommensteuer")] or passend
+        if len(passend) != 1:
+            raise PortalFehler(("Diese Mappe gibt es nicht. " if not passend else "Bitte neben der Mandantennummer das Jahr eintragen. ") + "Vorhanden: " + ", ".join(mappen))
+        bericht.schritt("Mappe öffnen")
+        if not self.ruf("mappe_oeffnen", passend[0]) or not self._bis(lambda: self._kanzlei().get("offen") == passend[0], 20):
+            raise PortalFehler("Die Mappe der Steuerakte ist nicht aufgegangen.")
+
     # --- Die Liste ---
 
     def _liste(self) -> tuple[int, list[str]] | None:
-        r = self.ruf("karten", self.punkte) if self.punkte else []
-        return (r[0]["rahmen"], r[0]["wert"]) if r else None
+        for sel in dict.fromkeys(s for s in (self.punkte, BEKANNT) if s):
+            if r := self.ruf("karten", sel):
+                self.punkte = sel
+                return r[0]["rahmen"], r[0]["wert"]
+        return None
 
     def lernen(self, abbruch=lambda: False, sekunden: float = 300, melden=lambda text: None) -> None:
         """Wartet auf den ersten Klick auf die drei Punkte und sagt in Edge und im Programm, woran es hängt."""
@@ -304,6 +386,7 @@ class Erweiterung:
         return fund[0]
 
     def _menue(self, name: str, punkt: str) -> None:
+        self._richtige_akte()
         rahmen = self._rahmen(name)
         bericht.schritt(f"Menü öffnen für „{punkt}“")
         if not self.ruf("menue_auf", self.punkte, name, rahmen=rahmen):
@@ -326,10 +409,18 @@ class Erweiterung:
         seit = (datetime.now(timezone.utc) - timedelta(milliseconds=50)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         self._menue(name, "Herunterladen")
         bericht.schritt("Warte auf den Download")
-        ende = time.monotonic() + 90
+        ende, gefragt = time.monotonic() + 90, False
         while time.monotonic() < ende:
             time.sleep(0.4)
+            if self.abbruch():
+                raise PortalFehler("Angehalten.")
             neu = self._auftrag(was="downloads", seit=seit) or []
+            if not neu and not gefragt and ende - time.monotonic() < 78:
+                gefragt = True  # Edge fragt oft beim zweiten Download einer Seite nach
+                self.vorne()
+                self.ruf("hinweis", "Es kommt kein Download an. Fragt Edge oben, ob mehrere Dateien heruntergeladen werden dürfen? Dann bitte „Zulassen“ klicken.")
+            if neu and gefragt:
+                self.ruf("hinweis", "")
             if len(neu) > 1:
                 raise PortalFehler("Es liefen mehrere Downloads gleichzeitig.")
             if neu and neu[0]["stand"] == "interrupted":
@@ -350,7 +441,8 @@ class Erweiterung:
                     art = "leere Datei" if not anfang else "Webseite" if b"<html" in anfang.lower() or b"<!doctype" in anfang.lower() else "anderes Format"
                     raise PortalFehler(f"ADDISON hat keine lesbare PDF geliefert ({art}).")
                 return ziel
-        raise PortalFehler("Es kam kein Download an. Falls sich die PDF in einem Tab öffnet: In Edge unter edge://settings/content/pdfDocuments "
+        self.ruf("hinweis", "")
+        raise PortalFehler("Es kam kein Download an. Bitte in Edge unter edge://settings/content/automaticDownloads die ADDISON-Seite zulassen. Falls sich die PDF in einem Tab öffnet: In Edge unter edge://settings/content/pdfDocuments "
                            "„PDF-Dateien immer herunterladen“ einschalten.")
 
     # --- Umbenennen ---
@@ -358,6 +450,7 @@ class Erweiterung:
     def umbenennen(self, alt: str, neu: str) -> str:
         if _ENDUNG.sub("", alt) == neu:
             return alt
+        self._richtige_akte()
         rahmen = self._rahmen(alt)
         vorher = self.ruf("adresse")
         bericht.schritt("Umbenennen: Beleg öffnen")
@@ -463,6 +556,10 @@ class Erweiterung:
 
     def mandanten_im_kopf(self) -> list[dict]:
         """Wer oben in der Seite als Mandant stehen könnte: {"name", "ehegatte", "merkmal"}. Nur einer: dann ist er es."""
+        akten = [r["wert"] for r in self.ruf("akte")]
+        if len(akten) == 1 and (wer := aus_titel(akten[0]["name"])):  # steht neben der Mandantennummer, da gibt es nichts zu fragen
+            bericht.schritt("Mandant steht in der Karte der Akte")
+            return [{"name": wer[0], "ehegatte": wer[1], "merkmal": "akte", "auch": ["akte"], "nummer": akten[0]["nummer"]}]
         funde: dict[tuple[str, str], dict] = {}
         for r in sorted(self.ruf("kopf", self.punkte), key=lambda r: r["rahmen"]):
             for t in r["wert"]:

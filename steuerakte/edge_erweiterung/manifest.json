@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Steuerakte sortieren",
-  "version": "2.3",
+  "version": "2.4",
   "description": "Verbindet die geöffnete ADDISON-Seite mit dem Programm „Steuerakte sortieren“ auf diesem Rechner. Arbeitet nur auf der Seite, auf der das Symbol einmal angeklickt wurde.",
   "permissions": ["activeTab", "scripting", "downloads", "storage", "alarms", "debugger"],
   "host_permissions": ["http://127.0.0.1/*"],

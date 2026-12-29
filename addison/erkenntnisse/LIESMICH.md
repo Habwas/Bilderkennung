@@ -92,7 +92,7 @@ Technisch wichtig: Die Klasse `Bankverbindung` hat `Kontoinhaber` und `KontoInha
 
 ## ADDISON Direkt im Browser
 
-- Die Mandantennummer war beim Test auf der geöffneten Seite nicht zu finden. Ob sie auf anderen Seiten steht, ist offen. Zum sicheren Erkennen des Mandanten reicht sie dort also bisher nicht.
+- Die Mandantennummer steht auf der Kanzleiseite in der Karte der geöffneten Akte, in der Mandantenansicht nicht.
 - Kinder, Konten und Objekte liest die Steuerakte aus der Liste „Verschieben“.
 
 ### Aufbau des Beleghubs (Mandantenansicht)
@@ -121,13 +121,27 @@ Folgen für die Steuerakte:
 - Einen Bestätigungsknopf gibt es in dieser Liste nicht. Ein Klick auf ein Jahr verschiebt also vermutlich sofort (nicht ausprobiert).
 - Die drei Punkte haben in Raster und Liste verschiedene Merkmale. Nach dem Umschalten müssen sie neu gezeigt werden.
 
-Auf der Kanzleiseite zuerst prüfen: gleiche Kapsel, gleiche Merkmale, Name in der Kopfzeile, Bereiche unter „Verschieben“, Bestätigungsknopf.
+### Aufbau der Kanzleiseite
+
+Angesehen am 29.12.2026 mit einem Testmandanten, ohne etwas zu ändern. Die Kanzleiseite läuft unter einer anderen Adresse als die Mandantenansicht (`addison-online.de`) und ist nicht gekapselt.
+
+| Was | Wo |
+|---|---|
+| Mandantenliste | `#/PracticeManagement/clientReports/select-client/list`, Tabelle mit Filterzeile `.k-filter-row`, Zeilen `.k-master-row` |
+| Geöffnete Akte | `edit-client;id=…`. Karte `.entitycard` mit Name (`.primaryitem`) und **Mandantennummer** (`.secondaryitem`) |
+| Menü der Akte | `.uif-tree-node-label`, darunter „Digitale Steuerakte“ und „Beleghub“ |
+| Mappen | `[data-envelope-id]`, z. B. „Einkommensteuer 2026“ |
+| Belege | `[class*="_previewItem_"]`, drei Punkte `button[aria-haspopup="menu"]` |
+| „Verschieben“ | Dialog mit allen Bereichen, Knöpfe `#btnMove` und `#btnClose` |
+
+- Die Nummer ist hier also sichtbar. Die Steuerakte öffnet den Mandanten damit selbst und prüft vor jedem Beleg, dass noch diese Akte offen ist.
+- Ist der Tab verdeckt, bleibt der Dialog in seiner Animation hängen. Der Hintergrundmodus der Erweiterung verhindert das.
+- Offen: Beim Testlauf kam nur der erste Download an. Vermutet wird die Rückfrage von Edge, ob eine Seite mehrere Dateien laden darf.
 
 ## Offene Punkte
 
 1. `Neue-Eingaenge.bat` am echten ADDISON laufen lassen und mit dem Themenmanager vergleichen.
-2. Klären, wie die Steuerakte den offenen Mandanten seiner Nummer zuordnet.
-3. Danach Name, Ehegatte, Kinder und Konten über ADDISON Connect in die Steuerakte übernehmen.
+2. Name, Ehegatte, Kinder und Konten über ADDISON Connect in die Steuerakte übernehmen.
 
 ## Programme dazu
 

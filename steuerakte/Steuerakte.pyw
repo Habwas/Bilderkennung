@@ -5,6 +5,7 @@
 
 import os
 import queue
+import re
 import tempfile
 import threading
 import tkinter as tk
@@ -54,7 +55,12 @@ class Fenster(ttk.Window):
 
         oben = ttk.Frame(self, padding=10)
         oben.pack(fill="x")
-        ttk.Label(oben, text="Mandant:").pack(side="left")
+        self.nummer, self.jahr = ttk.Entry(oben, width=10), ttk.Entry(oben, width=6)
+        for titel, feld in (("Mandantennummer:", self.nummer), ("Jahr:", self.jahr)):
+            ttk.Label(oben, text=titel).pack(side="left")
+            feld.pack(side="left", padx=6)
+            feld.bind("<Return>", lambda e: None if self.laeuft else self.start())
+        ttk.Label(oben, text="oder Mandant:").pack(side="left", padx=(10, 0))
         self.wahl = ttk.Combobox(oben, state="readonly", width=30)
         self.wahl.pack(side="left", padx=6)
         self.gemeldet = False
@@ -74,7 +80,7 @@ class Fenster(ttk.Window):
         self.abbruch = ttk.Button(start, text="Anhalten", command=self.anhalten, state="disabled")
         self.abbruch.pack(side="left", padx=3)
 
-        self.status = tk.StringVar(value="Auf Start klicken. Einen Mandanten anzulegen ist nicht nötig, hilft aber bei Kindern, Konten und Objekten.")
+        self.status = tk.StringVar(value="Mandantennummer eintragen und auf Start klicken. Das Jahr ist nur nötig, wenn es mehrere Mappen gibt. Ohne Nummer zählt der Mandant, der in Edge offen ist.")
         ttk.Label(self, textvariable=self.status, padding=(10, 0)).pack(fill="x")
         self.balken = ttk.Progressbar(self)
         self.balken.pack(fill="x", padx=10, pady=6)
@@ -185,7 +191,15 @@ class Fenster(ttk.Window):
     # --- ADDISON Direkt ---
 
     def start(self) -> None:
-        m = self.mandanten.get(self.wahl.get()) or mandant.Mandant()
+        nummer, jahr = self.nummer.get().strip(), self.jahr.get().strip()
+        if nummer and not re.fullmatch(r"[0-9]{1,10}", nummer) or jahr and not re.fullmatch(r"20[0-9]{2}", jahr):
+            messagebox.showerror("Start", "Die Mandantennummer besteht nur aus Ziffern, das Jahr aus vier Ziffern, zum Beispiel 2026.")
+            return
+        if jahr and not nummer:
+            messagebox.showerror("Start", "Zum Jahr fehlt noch die Mandantennummer.")
+            return
+        # Mit Nummer zählt nur, wer in ADDISON dazu gehört, nicht die Auswahl daneben
+        m = mandant.Mandant() if nummer else self.mandanten.get(self.wahl.get()) or mandant.Mandant()
         if self.eintraege and not messagebox.askyesno("Start", "Die jetzige Liste wird geleert. Weiter?"):
             return
         try:
@@ -195,6 +209,9 @@ class Fenster(ttk.Window):
             return
         eigener = portal.einstellungen().get("eigener_browser") is True
         adresse = portal.einstellungen().get("adresse", "")
+        if eigener and nummer:
+            messagebox.showerror("Start", "Mit Mandantennummer geht es nur über die Seite in deinem normalen Edge. Bitte unter „Anmeldung …“ die gespeicherte Anmeldung löschen.")
+            return
         if eigener and not adresse:
             adresse = simpledialog.askstring("ADDISON Direkt", "Adresse eures Portals (https://…):", parent=self) or ""
             if not adresse.strip():
@@ -213,7 +230,7 @@ class Fenster(ttk.Window):
         self.stopp.clear()
         self.schalten(True)
         self.portal_belege = queue.Queue()
-        threading.Thread(target=self.portal_arbeiten, args=(portal, None if eigener else erweiterung, adresse, m, self.portal_belege), daemon=True).start()
+        threading.Thread(target=self.portal_arbeiten, args=(portal, None if eigener else erweiterung, adresse, m, self.portal_belege, nummer, jahr), daemon=True).start()
 
     def anmeldung_fenster(self) -> None:
         try:
@@ -266,7 +283,7 @@ class Fenster(ttk.Window):
         if self.portal_belege:
             self.portal_belege.put(("anhalten",))
 
-    def portal_arbeiten(self, portal, erweiterung, adresse: str, m: mandant.Mandant, auftraege: queue.Queue) -> None:
+    def portal_arbeiten(self, portal, erweiterung, adresse: str, m: mandant.Mandant, auftraege: queue.Queue, nummer: str = "", jahr: str = "") -> None:
         """Der Browser gehört diesem einen Thread, bis neu gestartet oder das Fenster geschlossen wird.
 
         erweiterung: das Modul, wenn die Seite in Edge schon offen ist; None für ein eigenes Browserfenster.
@@ -278,6 +295,8 @@ class Fenster(ttk.Window):
                 if erweiterung:
                     self.post.put(("status", "Die ADDISON-Seite in Edge wird gesucht …"))
                     p.verbinden(lambda text: self.post.put(("status", text)))
+                    if nummer:
+                        p.oeffnen(nummer, jahr, lambda text: self.post.put(("status", text)))
                     auftraege.put(("weiter",))
                 elif zugang := anmeldung.laden():
                     self.post.put(("status", "Die Anmeldung wird eingetragen …"))
@@ -297,6 +316,8 @@ class Fenster(ttk.Window):
                                          "(„Sonstiges“)\n\nSiehst du dort die Belege? Dann hier auf OK klicken.")))
                 while (was := self.naechster(p, auftraege))[0] == "weiter":
                     if not p.namen():
+                        if nummer:
+                            raise portal.PortalFehler(f"Beim Mandanten {nummer} liegen in dieser Mappe keine nicht zugeordneten Belege.")
                         self.post.put(("status", "Bitte in Edge den Ordner „Sonstiges“ öffnen."))
                         if erweiterung:
                             p.lernen(self.stopp.is_set, melden=lambda text: self.post.put(("status", text)))
@@ -345,7 +366,7 @@ class Fenster(ttk.Window):
             bericht.schreiben("Oben in der Seite steht kein Name", seiten=p.kontext.pages)
             return m
         # Es könnte auch der angemeldete Mitarbeiter sein: beim ersten Mal fragen und die Stelle merken
-        if len(funde) > 1 or portal.einstellungen().get("kopf") not in funde[0]["auch"]:
+        if not funde[0].get("nummer") and (len(funde) > 1 or portal.einstellungen().get("kopf") not in funde[0]["auch"]):
             self.post.put(("mandant_waehlen", (auftraege, funde)))
             antwort = self.naechster(p, auftraege)
             if antwort[0] == "ende":
