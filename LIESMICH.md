@@ -7,6 +7,7 @@ Voneinander unabhängige Programme:
 | `steuerakte/` | Belege in ADDISON Direkt erkennen, umbenennen und verschieben, samt Edge-Erweiterung | `Steuerakte-Einrichten.bat`, danach `Steuerakte-Start.bat` |
 | `dokument_auslesen/` | Einzelne Dokumente mit Ollama auslesen, samt Paket `rechnungsassistent` | `Oberflaeche.pyw` oder `python auslesen.py Datei.pdf` |
 | `addison/api_erkunden/` | Findet auf einem Rechner mit ADDISON alle ansprechbaren Schnittstellen und Befehle | `start.bat` |
+| `addison/anbindung/` | Liest einen Mandanten direkt aus ADDISON (Name, Ehegatte, Kinder, Konten), ändert nichts | `Test-starten.bat` |
 | `addison/webseite_aufnehmen/` | Zeichnet auf, wie die Webseite ADDISON Direkt bedient wird | `start.bat` |
 
 Jeder dieser Ordner lässt sich allein auf einen anderen Rechner kopieren. Befehle wie `python -m pytest tests` immer im jeweiligen Ordner ausführen.

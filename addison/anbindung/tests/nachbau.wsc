@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<package>
+<component id="Kinder">
+<public>
+<property name="FirstKind"><get/></property><property name="NextKind"><get/></property>
+<property name="KindVorname"><get/></property><property name="KindFamilienname"><get/></property>
+</public>
+<script language="JScript"><![CDATA[
+var n = 0, namen = ["Paul", "Lena"];
+function get_FirstKind() { n = 0; return 1; }
+function get_NextKind() { n++; return n < 2 ? 1 : 0; }
+function get_KindVorname() { return n < 2 ? namen[n] : ""; }
+function get_KindFamilienname() { return n < 2 ? "Mustermann" : ""; }
+]]></script>
+</component>
+<component id="Manager">
+<public>
+<method name="Connect"/><method name="Close"/>
+<property name="IsOpen"><get/></property>
+<property name="GetMandant"><get/><parameter name="nr"/></property>
+<property name="GetMandanten"><get/></property>
+</public>
+<script language="JScript"><![CDATA[
+var offen = 0;
+function Connect() { offen = 1; }
+function Close() { offen = 0; }
+function get_IsOpen() { return offen; }
+function person(a, b) { return {m_Name1: a, m_Name2: b, m_Name3: "", m_Name4: "", m_Anrede: "Frau"}; }
+function get_GetMandanten() { return {Count: 7}; }
+function get_GetMandant(nr) {
+  if (nr != 10023) throw new Error(-2147467259, "Mandant " + nr + " fehlt in \\\\kanzleisrv\\zmis");
+  return {
+    m_Name: "Mustermann, Max", m_Name2: "", m_IsAktiv: 1, IsTypPrivat: 1, IsTypFirma: 0, m_AnredeEheleute: "Eheleute",
+    m_pPrivatMandant: person("Mustermann", "Max"), m_pFirmenMandant: null, m_pEhegatte: person("Mustermann", "J\u00fcrgen-Erika"), m_pKinder: createComponent("Kinder"),
+    BankverbindungenCount: 2,
+    Bankverbindung: function (i) { return {Bankbezeichnung: i ? "DKB" : "Sparkasse Zwickau", IBAN: i ? "" : "DE12 3456 7890 1234 5678 90", Kontonummer: "99887766", Zweck: ""}; }
+  };
+}
+]]></script>
+</component>
+</package>

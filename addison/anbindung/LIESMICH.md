@@ -1,0 +1,20 @@
+# Verbindung zu ADDISON
+
+Liest einen Mandanten über „ADDISON Connect“ aus: Name, Ehegatte, Kinder und Konten. In ADDISON wird nichts geändert.
+
+## Testen
+
+1. ADDISON auf dem Rechner starten und anmelden.
+2. `Test-starten.bat` doppelklicken und eine Mandantennummer eingeben, am besten einen Testmandanten mit Ehegatte, Kind und Bankverbindung.
+3. Falls ADDISON nach der Anmeldung fragt, dort anmelden. Das Fenster kann hinter anderen liegen.
+4. Den Inhalt von `Testergebnis.txt` schicken. Darin stehen statt der Namen nur W1, W2 … und statt Nummern die Zahl der Ziffern.
+
+Das Fenster zeigt am Ende die echten Namen, damit man sie vergleichen kann. Davon bitte kein Bild weitergeben.
+
+Dauert ein Schritt mehrere Minuten, das Fenster schließen: Der letzte Schritt steht trotzdem in der Datei.
+
+## Aus einem anderen Programm
+
+    %SystemRoot%\SysWOW64\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File addison.ps1 -Mandant 10023
+
+Ausgabe ist eine Zeile JSON (UTF-8). Bei Fehlern steht der Grund auf der Fehlerausgabe, der Rückgabewert ist dann nicht 0.
