@@ -33,7 +33,7 @@ MAX_TEXT = 7000
 EXCEL = {".xls", ".xlsx", ".xlsm", ".xlsb", ".xlt", ".xltx", ".ods", ".csv"}
 # Weitere Dateien, die keine Belege zum Lesen sind. Feste Liste, denn „Rechnung 23.04.05“ und „Fa.Meier“ haben keine Endung.
 ANDERE = {".db", ".doc", ".docx", ".odt", ".rtf", ".txt", ".ppt", ".pptx", ".msg", ".eml", ".xml", ".json", ".htm", ".html", ".zip", ".rar", ".7z", ".ini", ".lnk", ".mp4", ".mov"}
-BLEIBT = "Bleibt liegen"  # graue Zeile, kein Fehler
+BLEIBT = "Bleibt liegen, da das Dateiformat nicht gelesen werden kann"  # graue Zeile, kein Fehler
 ENDUNGEN = {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic"}
 
 _FRAGE = """Du sortierst Unterlagen für die Einkommensteuererklärung in einem Steuerbüro. Du bekommst den Text eines \
@@ -330,27 +330,73 @@ def _mensch_da(name: str, text: str) -> bool:
 
 
 # Verschiedene Schreibweisen derselben Bank; hier weitere ergänzen
-_BANKEN = {"ing diba": "ing", "ing bank": "ing", "deutsche kreditbank": "dkb", "deutsche bank": "deutschebank", "consorsbank": "consors",
-           "comdirect bank": "comdirect", "norddeutsche landesbank": "nordlb", "deutsche postbank": "postbank", "consors bank": "consors", "n26": "nsechsundzwanzig"}
-_GANZ = {"deutschebank", "postbank"}  # ohne „bank“ bliebe kein eindeutiger Name übrig
+_BANKEN = {"ing diba": "ing", "ingdiba": "ing", "diba": "ing", "ing bank": "ing", "deutsche kreditbank": "dkb", "deutsche bank": "deutschebank", "consorsbank": "consors",
+           "comdirect bank": "comdirect", "norddeutsche landesbank": "nordlb", "nord lb": "nordlb", "deutsche postbank": "postbank", "consors bank": "consors",
+           "n26": "nsechsundzwanzig", "unicredit bank": "hypovereinsbank", "hypo vereinsbank": "hypovereinsbank", "landesbank baden wuerttemberg": "lbbw",
+           "baden wuerttembergische bank": "bwbank", "bw bank": "bwbank", "deutsche apotheker und aerztebank": "apobank", "apo bank": "apobank",
+           "flatexdegiro": "flatex", "trade republic": "traderepublic", "scalable capital": "scalable"}
+# Abkürzungen. Sie gelten nur für den Eintrag in ADDISON und den Absender, nicht irgendwo im Text: „DB“ kann dort auch die Bahn sein.
+_KURZ = {"spk": "sparkasse", "spark": "sparkasse", "ksk": "kreissparkasse", "kspk": "kreissparkasse", "ssk": "stadtsparkasse", "sspk": "stadtsparkasse", "voba": "volksbank",
+         "vb": "volksbank", "vobank": "volksbank", "raiba": "raiffeisenbank", "rb": "raiffeisenbank", "vr": "volksbank raiffeisenbank", "vrbank": "volksbank raiffeisenbank",
+         "coba": "commerzbank", "cobank": "commerzbank", "deuba": "deutschebank", "db": "deutschebank", "hvb": "hypovereinsbank", "pb": "postbank", "tr": "traderepublic"}
+_GANZ = {"deutschebank", "postbank", "bwbank", "apobank"}  # ohne „bank“ bliebe kein eindeutiger Name übrig
 _KONTOART = {"depot", "wertpapierdepot", "konto", "girokonto", "gemeinschaftskonto", "sparkonto", "sparbuch", "tagesgeld", "tagesgeldkonto", "festgeld",
              "festgeldkonto", "bank", "nr", "nummer", "depotnummer", "kontonummer", "iban", "aktiengesellschaft", "niederlassung", "se", "eg"}
+_RECHTSFORM = {"ag", "eg", "se", "gmbh", "kg", "aktiengesellschaft"}
 
 
-def bankworte(text: str) -> set[str]:
-    """Nur der Name der Bank: „ING-DiBa AG, Depot 4711“ -> {"ing"}."""
+def bankworte(text: str, kurz: bool = False) -> set[str]:
+    """Nur der Name der Bank: „ING-DiBa AG, Depot 4711“ -> {"ing"}. kurz: auch Abkürzungen, „Spk. Zwickau“ -> {"sparkasse", "zwickau"}."""
+    abgekuerzt = {normal(w) for w in re.findall(r"([^\W\d_]{4,})\.(?=\s|$)", text)} if kurz else set()  # „Volksb. Musterst.“
     text = f" {normal(text)} "
     for lang, einheitlich in _BANKEN.items():
         text = text.replace(f" {lang} ", f" {einheitlich} ")
-    worte = {w for w in _woerter(text) if w not in _KONTOART and not any(c.isdigit() for c in w)}
+    if kurz:
+        text = " ".join(_KURZ.get(w, f"{w}~" if w in abgekuerzt else w) for w in text.split())
+    worte = {w for w in text.split() if w not in _KONTOART and w.rstrip("~") in _woerter(w) and not any(c.isdigit() for c in w)}
     return {w[:-4] if w.endswith("bank") and len(w) > 6 and w not in _GANZ else w for w in worte}  # „Commerz Bank“ = „Commerzbank“
+
+
+def _gleiches_wort(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if "~" in a + b:  # abgekürzt mit Punkt: „Musterst.“ ist „Musterstadt“
+        x, y = a.rstrip("~"), b.rstrip("~")
+        return a.endswith("~") and f"{y}bank".startswith(x) and (y.startswith(x) or x.startswith(y)) or b.endswith("~") and f"{x}bank".startswith(y) and (x.startswith(y) or y.startswith(x))
+    if "sparkasse" in (a, b) and a.endswith("sparkasse") and b.endswith("sparkasse"):  # „Sparkasse“ = „Kreissparkasse“, aber die ist nicht die Stadtsparkasse
+        return True
+    return len(a) > 4 and len(b) > 4 and SequenceMatcher(None, a, b).ratio() > 0.85
 
 
 def _gleiche_bank(a: set[str], b: set[str]) -> bool:
     """Alle Wörter des einen Namens stehen im anderen, kleine Schreibfehler zählen nicht. Sparkasse Zwickau ist nicht Sparkasse Chemnitz."""
     def drin(x: set[str], y: set[str]) -> bool:
-        return all(w in y or len(w) > 4 and any(len(z) > 4 and SequenceMatcher(None, w, z).ratio() > 0.85 for z in y) for w in x)
+        return all(any(_gleiches_wort(w, z) for z in y) for w in x)
     return bool(a and b) and (drin(a, b) or drin(b, a))
+
+
+def _anfangsbuchstaben(name: str) -> str:
+    """„Süd West Bank AG“ -> „swb“, „Deutsche Kreditbank“ -> „dkb“. Unter drei Buchstaben ist es zu unsicher."""
+    worte = [w for w in normal(name).split() if w not in _RECHTSFORM | (_KONTOART - {"bank"}) | {"und"} and not any(c.isdigit() for c in w)]
+    kurz = "".join(f"{w[0]}b" if w.endswith("bank") and len(w) > 4 else w[0] for w in worte)
+    return kurz if len(worte) > 1 and len(kurz) >= 3 else ""
+
+
+def bank_passt(eintrag: str, gelesen: str) -> int:
+    """0 heißt andere Bank. Sonst: wie viele Wörter des Namens übereinstimmen."""
+    a, b = bankworte(eintrag, True), bankworte(gelesen, True)
+    if _gleiche_bank(a, b):
+        return sum(any(_gleiches_wort(w, z) for z in b) for w in a)
+    return int(a == {_anfangsbuchstaben(gelesen)} or b == {_anfangsbuchstaben(eintrag)})
+
+
+def _nur_rechtsform(eintraege: list[str]) -> str:
+    """„ING.DiBa“ und „ING.DiBa AG“ sind dasselbe, dann zählt der vollständige Eintrag. Leer, wenn sie sich sonst noch unterscheiden."""
+    def kern(x: str) -> tuple:
+        return tuple(sorted(bankworte(x, True))), tuple(w for w in normal(x).split() if any(c.isdigit() for c in w) or w in _KONTOART - _RECHTSFORM - {"bank"})
+    if len({kern(x) for x in eintraege}) != 1:
+        return ""
+    return max(eintraege, key=lambda x: (bool(_RECHTSFORM & set(normal(x).split())), len(x)))
 
 
 def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> list[str]:
@@ -358,16 +404,44 @@ def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> l
     def nummer(x: str) -> str:
         return next((n for n in reversed(re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", x))) if len(n) >= 3), "")
 
+    def einer(treffer: list[str]) -> list[str]:
+        return [x] if len(treffer) > 1 and (x := _nur_rechtsform(treffer)) else treffer
+
     ziffern = re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", text))
     genau = [x for x in konten if (n := nummer(x)) and any(z.endswith(n) for z in ziffern)]
     if genau:
-        return genau
-    im_beleg = [b for b in (bankworte(gelesen), bankworte(absender)) if b]
+        return einer(genau)
     # Gibt es bei dieser Bank nur ein Konto, ist es das, auch wenn im Beleg eine andere Nummer steht
-    treffer = [x for x in konten if any(_gleiche_bank(bankworte(x), da) for da in im_beleg)]
+    punkte = {x: max(bank_passt(x, gelesen), bank_passt(x, absender)) for x in konten}
+    treffer = [x for x in konten if punkte[x] and punkte[x] == max(punkte.values())]  # „Sparkasse Zwickau“ vor „Sparkasse“
     if not treffer and not re.search(r"bank|sparkasse", normal(f"{absender} {gelesen}")):
         # Die Bank steht nur irgendwo im Text. Kommt der Beleg von einer anderen Bank, zählt das nicht.
-        treffer = [x for x in konten if (b := bankworte(x)) and b <= bankworte(text)]
+        treffer = [x for x in konten if (b := bankworte(x, True)) and b <= bankworte(text)]
+    return einer(treffer)
+
+
+def _adresse(text: str) -> str:
+    """„Musterstraße 5“, „Muster Str. 5“ und „Musterstr.5“ werden gleich."""
+    text = re.sub(r"(?i)(str)\.?(?=\d)", r"\1 ", text)
+    return re.sub(r"(?<=[a-z]) str\b", "str", re.sub(r"strasse\b", "str", normal(text)))
+
+
+_WOHNUNG = r"^(?:(?:etw|whg|mfh|efh|haus|wohnung|eigentumswohnung|ferienwohnung|objekt|immobilie|garage|vermietung) )+"
+
+
+def objekt_finden(objekte: list[str], text: str) -> list[str]:
+    """Straße und Hausnummer müssen zusammen im Beleg stehen. Steht dort nur die Straße, genügt sie, solange keine andere Nummer folgt."""
+    da, treffer = _adresse(text), []
+    for x in objekte:
+        stelle = next((m for teil in re.split(r"[,;/\n]", x) if (m := re.search(r"([a-z][a-z ]*[a-z]) (\d{1,4})(?: ?([a-z]))?\b", re.sub(_WOHNUNG, "", _adresse(teil))))), None)
+        if not stelle:
+            if set(_woerter(_adresse(x))) and set(_woerter(_adresse(x))) <= set(da.split()):
+                treffer.append(x)
+            continue
+        strasse, nr, zusatz = stelle.groups()
+        folgt = re.findall(rf"\b{strasse}(?: (\d{{1,4}})(?: ?([a-h])\b)?(?!\d))?", da)
+        if (nr, zusatz or "") in folgt or folgt and not any(n for n, _ in folgt):
+            treffer.append(x)
     return treffer
 
 
@@ -436,7 +510,7 @@ def zuordnen(k: kategorien.Kategorie, m: Mandant, text: str, gelesen: dict[str, 
     elif k.je == "kind":
         treffer = next((t for je in ("kind", "person") if len(t := kind_finden(m, gelesen.get(je, ""))) == 1), None) or kind_im_text(m, text)
     else:
-        treffer = [x for x in m.objekte if _steht_da(x, text)]
+        treffer = objekt_finden(m.objekte, text)
     was = {"kind": "Kind", "konto": "Konto oder Depot", "objekt": "Objekt"}[k.je]
     if len(treffer) == 1:
         return treffer[0], ""
@@ -677,15 +751,42 @@ def bon_deuten(datei: Path, m: Mandant, ki: Ki, text: str, scan: bool) -> tuple[
     return v, texte[0]
 
 
-def mehrere_pruefen(v: Vorschlag, dokumente: list[dict], text: str) -> str | None:
-    """Hinweis für den Menschen, leer, wenn die Datei als ein Beleg einsortiert werden kann, None, wenn der Überblick nichts taugt."""
+def _verschieden(k: kategorien.Kategorie, dokumente: list[dict], m: Mandant) -> bool:
+    """Gehören die Belege trotz gleichem Bereich in verschiedene Ordner, also zu zwei Menschen, Kindern oder Banken?
+
+    Zwei Immobilien oder zwei Konten bei einer Bank meldet schon zuordnen(): Dann passen mehrere Einträge zum Text.
+    """
+    if k.je == "konto":
+        banken = [d["absender"] for d in dokumente]
+        return any(not bank_passt(banken[0], b) for b in banken[1:])
+    if k.je not in ("person", "kind"):
+        return False
+    wer: list[str] = []
+    for person in (d["person"] for d in dokumente if d["person"]):
+        eltern = [n for n in (m.name, m.ehegatte) if n and passt(n, person)]
+        if k.je == "kind":
+            kinder = kind_finden(m, person)
+            if not kinder and eltern:  # auf der Kita-Rechnung steht oft nur, wer sie bezahlt
+                continue
+            person = kinder[0] if len(kinder) == 1 else person
+        elif len(eltern) == 1:
+            person = eltern[0]
+        wer.append(person)
+    return any(not passt(wer[0], x) for x in wer[1:])
+
+
+def mehrere_pruefen(v: Vorschlag, dokumente: list[dict], text: str, m: Mandant) -> str | None:
+    """Hinweis für den Menschen, leer, wenn die Datei als ein Beleg einsortiert werden kann, None, wenn der Überblick nichts taugt.
+
+    Mehrere Belege zum selben Thema bleiben zusammen, sie kommen ja in denselben Ordner.
+    """
     im_text = set(normal(text).split())
-    echte: list[dict] = []
+    echte, erfunden = [], 0
     for d in dokumente:
         d = {n: " ".join(str(d.get(n) or "").split())[:60] for n in ("seiten", "art", "absender", "person", "bereich")}
         worte = set(_woerter(d["absender"]))
         if not worte or not worte & im_text:  # die KI darf nichts dazuerfinden
-            return None
+            erfunden += 1
         if d["person"] and not _steht_da(d["person"], text):
             d["person"] = ""
         gleich = next((x for x in echte if _gleiche_bank(set(_woerter(x["absender"])), worte) and x["bereich"] == d["bereich"]
@@ -694,24 +795,38 @@ def mehrere_pruefen(v: Vorschlag, dokumente: list[dict], text: str) -> str | Non
             gleich["seiten"], gleich["person"] = f"{gleich['seiten']}, {d['seiten']}", gleich["person"] or d["person"]
         else:
             echte.append(d)
-    if not echte:
+    if not echte or erfunden == len(dokumente):
         return None
-    k = kategorien.NACH_SCHLUESSEL.get(v.kategorie)
-    personen = [d["person"] for d in echte if d["person"]]
-    verschiedene = k and k.je and (k.je in ("konto", "objekt") or any(not passt(personen[0], p) for p in personen[1:]))
-    if len(echte) == 1 or {d["bereich"] for d in echte} == {v.kategorie} and not verschiedene:
-        return ""  # ein Beleg, oder mehrere, die ohnehin in denselben Ordner gehören
-    return f"{FEHLER} {len(echte)} Belege in einer Datei, bitte trennen: " + "; ".join(f"Seite {d['seiten']} {d['art']} {d['absender']}" for d in echte)
+    if len(echte) == 1:
+        return ""
+    bereiche = {d["bereich"] for d in echte if d["bereich"] in kategorien.NACH_SCHLUESSEL}
+    k = kategorien.NACH_SCHLUESSEL.get(v.kategorie) or (kategorien.NACH_SCHLUESSEL[next(iter(bereiche))] if len(bereiche) == 1 else None)
+    if len(bereiche) > 1 or k and _verschieden(k, echte, m):
+        if erfunden:
+            return None
+        return f"{FEHLER} {len(echte)} Belege in einer Datei, bitte trennen: " + "; ".join(f"Seite {d['seiten']} {d['art']} {d['absender']}" for d in echte)
+    if not k or {d["bereich"] for d in echte} == {v.kategorie}:
+        return ""
+    if v.kategorie == kategorien.UNKLAR:  # einzeln angesehen ist der Bereich klar
+        v.kategorie = k.schluessel
+        v.hinweise = [h for h in v.hinweise if h != "Bereich unklar"]
+        if k.je in ("konto", "objekt"):
+            if k.je == "konto" and v.absender:
+                v.gelesen.setdefault("konto", v.absender)
+            _zuordnen_und_melden(v, k, m)
+        mensch_pruefen(v, m)
+    # Ein Thema, aber die beiden Lesungen sind sich nicht einig, welches
+    return "" if "Bereich bitte bestätigen" in v.hinweise else "Bereich bitte bestätigen"
 
 
-def _mehrere_klaeren(v: Vorschlag, datei: Path, texte: list[str], anzahl: int, ki: Ki) -> None:
+def _mehrere_klaeren(v: Vorschlag, datei: Path, texte: list[str], anzahl: int, ki: Ki, m: Mandant) -> None:
     """Statt gleich zu fragen: kurzer Überblick über alle Seiten."""
     try:
         if anzahl > SEITEN:
             weitere = seiten(datei, UEBERBLICK)[0][SEITEN:]
             bilder = iter(schrift.lesen([t for t in weitere if not isinstance(t, str)]) or [])
             texte = texte + [t if isinstance(t, str) else next(bilder, "") for t in weitere]
-        ergebnis = mehrere_pruefen(v, ki.ueberblick(texte), "\n".join(texte))
+        ergebnis = mehrere_pruefen(v, ki.ueberblick(texte), "\n".join(texte), m)
     except Exception:  # dann bleibt es bei der Frage an den Menschen
         return
     if ergebnis is not None:
@@ -765,7 +880,7 @@ def erkennen(datei: Path, m: Mandant, ki: Ki) -> Vorschlag:
         if (len(zweiter.hinweise), not zweiter.datum) <= (len(v.hinweise), not v.datum):
             v = zweiter
     if MEHRERE in v.hinweise:
-        _mehrere_klaeren(v, datei, texte, anzahl, ki)
+        _mehrere_klaeren(v, datei, texte, anzahl, ki, m)
     if anzahl > SEITEN and v.hinweise:  # ist alles klar, stört die Meldung nur
         v.hinweise.append(f"Nur {SEITEN} von {anzahl} Seiten gelesen")
     return v

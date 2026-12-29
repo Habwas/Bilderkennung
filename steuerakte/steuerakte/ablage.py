@@ -89,6 +89,37 @@ def sinnvoll(bisher: str, v: Vorschlag) -> bool:
     return len(worte) >= 2 or bool(re.search(r"(?:bescheinigung|rechnung|bescheid|vertrag|versicherung|abrechnung|beitraege|nachweis|auszug)$", eigene[0]))
 
 
+# Was Handy und Scanner in den Namen schreiben, samt Nummer: „IMG_0815“, „Scan (3)“
+_TECHNIK = re.compile(r"(?i)(?<![^\W_])(?:img|image|scan|dsc|pxl|whatsapp|screenshot|camscanner|foto|unbenannt|kopie|copy)(?![^\W\d_])[\W_]*(?:\d{1,8}(?![\d.])[\W_]*)*")
+# Steht das schon im Namen eines Kassenzettels, bleibt der Name genau so
+_LASSEN = re.compile(r"(?i)rechnung|quittung|invoice|receipt|(?<![^\W_])rg(?![^\W\d_])")
+_BELEGWORT = re.compile(r"(?i)zettel|bon\b|beleg|quittung|rechnung")
+
+
+def bon_name(alt: str, v: Vorschlag) -> str:
+    """Hat jemand den Kassenzettel schon benannt, bleibt der Sinn: „fachbuch_steuer (1)“ -> „Kassenzettel Fachbuch steuer Lesewelt“.
+
+    Die Wörter müssen nicht auf dem Zettel stehen, dort heißt der Artikel oft anders. Leer, wenn der Name nichts sagt oder einen anderen Laden nennt.
+    """
+    name = _TECHNIK.sub(" ", re.sub(r"\s*\(\d+\)\s*$", "", alt).replace("_", " "))
+    name = " ".join(name.split()).strip(" -,")
+    worte = [normal(w) for w in re.findall(r"[^\W\d_]+", " ".join(w for w in re.split(r"[\s-]+", name) if not re.search(r"\d[^\W\d_]|[^\W\d_]\d.*[^\W\d_]", w)))]
+    eigene = [w for w in worte if w in LAEDEN or len(w) >= 3 and re.search(r"[aeiouy]", w) and not _NICHTSSAGEND.fullmatch(w) and not _ALLGEMEIN.fullmatch(w)]
+    if not eigene:
+        return ""
+    sicher = v.absender and not any(h.startswith("Absender") for h in v.hinweise)
+    geschaeft = laden(v.absender) if sicher else ""
+    genannt = {LAEDEN[w] for w in worte if w in LAEDEN}
+    if geschaeft in LAEDEN.values() and genannt and geschaeft not in genannt:
+        return ""
+    name = name[:1].upper() + name[1:]
+    if not _BELEGWORT.search(name):
+        name = f"Kassenzettel {name}"
+    if geschaeft and not genannt and not set(normal(geschaeft).split()) & set(worte):
+        name = f"{name} {geschaeft}"
+    return sauber(name)
+
+
 # „Abrechnung“ und „Berechnung“ sind etwas anderes
 _RECHNUNG = re.compile(r"(?i)(?<!ab)(?<!be)rechnung")
 
@@ -99,8 +130,8 @@ def dateiname(v: Vorschlag, bisher: str = "") -> str:
     if not _RECHNUNG.search(alt) or _RECHNUNG.search(neu):
         return neu
     erstes, _, rest = neu.partition(" ")
-    # „Kassenzettel REWE“ -> „Rechnung REWE“, aber „Zahnreinigung Weber“ -> „Rechnung Zahnreinigung Weber“
-    return sauber(f"Rechnung {rest if rest and (v.kassenzettel or _ALLGEMEIN.fullmatch(normal(erstes))) else neu}")
+    # „Beleg Weber“ -> „Rechnung Weber“, aber „Zahnreinigung Weber“ -> „Rechnung Zahnreinigung Weber“
+    return sauber(f"Rechnung {rest if rest and _ALLGEMEIN.fullmatch(normal(erstes)) else neu}")
 
 
 def _dateiname(v: Vorschlag, bisher: str = "") -> str:
@@ -112,10 +143,12 @@ def _dateiname(v: Vorschlag, bisher: str = "") -> str:
     if v.bleibt or {Path(bisher).suffix.lower(), v.datei.suffix.lower()} & (EXCEL | ANDERE):
         return ohne_endung(bisher)
     alt = sauber(ohne_endung(bisher))
-    if v.art and sinnvoll(alt, v):
+    if v.kassenzettel and _LASSEN.search(alt):
         return alt
     if v.kassenzettel:
-        return sauber(f"Kassenzettel {laden(v.absender)}")
+        return bon_name(alt, v) or sauber(f"Kassenzettel {laden(v.absender)}")
+    if v.art and sinnvoll(alt, v):
+        return alt
     if not v.art:
         return sauber(f"Dokument {kurz(v.absender) if v.absender else ''} {alt}") if nur_zahlen(alt) else alt
     art = _VORSPANN.sub("", v.art)

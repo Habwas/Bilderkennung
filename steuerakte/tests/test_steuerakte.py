@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from steuerakte import ablage, erkennen, gelernt, kategorien, schrift
+from steuerakte import ablage, erkennen, gelernt, kategorien, schrift, zeit
 from steuerakte.mandant import Mandant, alle, aus_titel, speichern
 
 M = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"], ["ING Depot 4711", "Sparkasse Musterstadt"], ["Beispielweg 7"])
@@ -127,6 +127,13 @@ def test_fenster_aendern(monkeypatch, tmp_path):
             d["wechsel"]()
 
         assert not d["wer"].grid_info()
+        assert d["name"].get() == f.eintraege[zeile]["name"] and "a" in d["name"].cget("values")
+        f.post.put(("anzahl", 2))
+        f.post.put(("datei", None))
+        f.abholen()
+        assert "Aktuelle Datei: 0 s" in f.zeiten.get() and "Gesamtzeit: 0 s" in f.zeiten.get()
+        f.schalten(False)
+        assert f.uhr.ende is not None
         waehle("kind_betreuung")
         assert d["frage"].cget("text") == "Für welches Kind?" and list(d["wer"].cget("values")) == ["Lena", "Paul"] and d["wer"].get() == ""
         d["fertig"]()
@@ -148,6 +155,23 @@ def test_fenster_aendern(monkeypatch, tmp_path):
         d["wer"].set("ING 1")
         d["fertig"]()
         assert (v.kategorie, v.wer, f.m.konten) == ("kapital_ertraege", "ING 1", ["ING 1"])
+
+        # Der Originalname steht immer zur Wahl, auch wenn er nur aus Zahlen besteht
+        x = modul.erkennen.Vorschlag(Path("1.pdf"), kategorie="spenden", art="Spendenbescheinigung", absender="DRK")
+        f.post.put(("vorschlag", (x, "20250617.pdf")))
+        f.abholen()
+        zeile = f.liste.get_children()[-1]
+        f.liste.selection_set(zeile)
+        for gewaehlt in ("20250617", "Spendenbescheinigung DRK"):  # und zurück zum Vorschlag
+            f.aendern()
+            assert {"20250617", "Spendenbescheinigung DRK"} == set(f.felder["name"].cget("values"))
+            f.felder["name"].set(gewaehlt)
+            f.felder["fertig"]()
+            assert f.eintraege[zeile]["name"] == gewaehlt
+        f.aendern()
+        f.felder["name"].set("4711")
+        f.felder["fertig"]()
+        assert "nur aus Zahlen" in meldungen[-1]
 
         # Einmal beantwortet gilt für alle Belege desselben Menschen, auch für später gelesene, aber nicht für andere
         def beleg(name, person, *mehr):
@@ -172,6 +196,28 @@ def test_fenster_aendern(monkeypatch, tmp_path):
         assert not f.eintraege[beleg("7.pdf", "Familie Mustermann")[1]]["geprueft"]
     finally:
         f.destroy()
+
+
+def test_zeitanzeige():
+    t = [100.0]
+    u = zeit.Uhr(lambda: t[0])
+
+    def weiter(s):
+        t[0] += s
+
+    assert u.text() == ""
+    u.start()
+    for sekunden, zaehlt in ((60, True), (5, False), (120, True)):  # die mittlere ließ sich nicht herunterladen
+        u.neue_datei()
+        weiter(sekunden)
+        u.datei_fertig(zaehlt)
+    u.neue_datei()
+    weiter(7)
+    assert u.text().split("      ") == ["Aktuelle Datei: 7 s", "Durchschnitt pro Datei: 1:30 min", "Gesamtzeit: 3:12 min"]
+    u.stopp()
+    weiter(500)
+    assert u.text().split("      ") == ["Aktuelle Datei: –", "Durchschnitt pro Datei: 1:30 min", "Gesamtzeit: 3:12 min"]
+    assert zeit.dauer(3725) == "1:02:05 h"
 
 
 def test_vorschlag_aus_beleg():
@@ -209,6 +255,34 @@ def test_bank_zuordnen():
     assert erkennen.deuten(Path("a.pdf"), a, "ING Max Mustermann", m).hinweise == ["FEHLER: Konto oder Depot nicht eindeutig, im Beleg steht „ING“"]
     assert wer(["Sparkasse Zwickau"], "Commerzbank AG", text="Verrechnungskonto") == ("", False)
     assert wer([], "Commerzbank AG") == ("Commerzbank AG", False)
+
+
+@pytest.mark.parametrize("konten,absender,erwartet", [
+    (["ING.DiBa AG", "DKB"], "ing.diba", "ING.DiBa AG"), (["ING-DiBa AG", "DKB"], "INGDiBa", "ING-DiBa AG"),
+    (["ing.diba", "ING.DiBa AG", "DKB"], "ING-DiBa", "ING.DiBa AG"),  # dieselbe Bank doppelt angelegt: der volle Name
+    (["ing.diba 4711", "ING.DiBa AG 4712"], "ING", ""), (["ING", "ING Depot"], "ING", ""),
+    (["Spk Zwickau", "DKB"], "Sparkasse Zwickau", "Spk Zwickau"), (["Sparkasse Zwickau"], "Spk. Zwickau", "Sparkasse Zwickau"),
+    (["Spk Zwickau"], "Sparkasse Chemnitz", ""), (["Sparkasse", "Sparkasse Zwickau"], "Sparkasse Zwickau", "Sparkasse Zwickau"),
+    (["KSK Musterstadt", "SSK Musterstadt"], "Kreissparkasse Musterstadt", "KSK Musterstadt"), (["SSK Musterstadt"], "Kreissparkasse Musterstadt", ""),
+    (["VoBa Musterstadt"], "Volksbank Musterstadt eG", "VoBa Musterstadt"), (["Volksb. Musterst."], "Volksbank Musterstadt eG", "Volksb. Musterst."),
+    (["Volksb. Musterst."], "Volksbank Beispielheim", ""), (["VR-Bank Musterstadt"], "Volksbank Raiffeisenbank Musterstadt eG", "VR-Bank Musterstadt"),
+    (["Coba", "HVB"], "Commerzbank AG", "Coba"), (["Coba", "HVB"], "UniCredit Bank GmbH", "HVB"), (["SWB", "ING"], "Süd West Bank AG", "SWB"),
+    (["DB", "ING"], "Deutsche Bank AG", "DB"), (["DKB"], "Deutsche Skatbank", ""),
+])
+def test_bank_abkuerzungen(konten, absender, erwartet):
+    funde = erkennen.konto_finden(konten, f"{absender} Max Mustermann", absender, "")
+    assert (funde[0] if len(funde) == 1 else "") == erwartet
+
+
+def test_objekt_finden():
+    def funde(text, *objekte):
+        return erkennen.objekt_finden(list(objekte or ("Musterstr. 5, Zwickau", "ETW Beispielweg 7a")), text)
+
+    for text in ("Musterstraße 5", "Muster Str. 5", "Musterstr.5, 08056 Zwickau", "Objekt Musterstraße"):
+        assert funde(text) == ["Musterstr. 5, Zwickau"], text
+    assert funde("Beispielweg 7 a") == ["ETW Beispielweg 7a"]
+    assert funde("Musterstraße 57") == funde("Musterstr. 6 in Zwickau") == funde("Beispielweg 7") == funde("Beispielweg 7b") == []
+    assert funde("Haus am See", "Haus am See") == ["Haus am See"]
 
 
 def test_vorname_genuegt():
@@ -261,6 +335,21 @@ def test_kassenzettel():
     assert ablage.dateiname(v("Bäckerei Müller e.K.", "Tankquittung")).startswith("Kassenzettel Bäckerei Müller")
     assert ablage.dateiname(v("REWE"), "Kassenzettel REWE Fachbuch.jpg") == "Kassenzettel REWE Fachbuch"
     assert ablage.dateiname(v("REWE"), "Bon 12.jpg") == "Kassenzettel REWE"
+
+
+@pytest.mark.parametrize("bisher,neu", [
+    ("Druckerpatronen.jpg", "Kassenzettel Druckerpatronen OBI"),  # das Wort steht nicht auf dem Zettel
+    ("fachbuch_steuer (1).jpg", "Kassenzettel Fachbuch steuer OBI"), ("IMG_0815 Arbeitsschuhe.jpg", "Kassenzettel Arbeitsschuhe OBI"),
+    ("Kassenzettel OBI Farbe Kinderzimmer.jpg", "Kassenzettel OBI Farbe Kinderzimmer"), ("Quittung Werkzeug 05.04.25.jpg", "Quittung Werkzeug 05.04.25"),
+    ("Rechnung Bohrmaschine.jpg", "Rechnung Bohrmaschine"), ("Rechnung 12.jpg", "Rechnung 12"), ("RG_4711.jpg", "RG_4711"), ("rechnung.jpg", "rechnung"), ("Büromaterial.jpg", "Kassenzettel Büromaterial OBI"),
+    ("IMG_0815.jpg", "Kassenzettel OBI"), ("Bon 12.jpg", "Kassenzettel OBI"), ("Kassenbon Mai 2025.jpg", "Kassenzettel OBI"), ("20250405_1422.jpg", "Kassenzettel OBI"),
+    ("WhatsApp Image 2025-06-17 at 12.01.jpg", "Kassenzettel OBI"), ("8f3deadb-12ab-4cde.jpg", "Kassenzettel OBI"), ("PXL_20250405_142211.jpg", "Kassenzettel OBI"),
+    ("REWE Einkauf.jpg", "Kassenzettel OBI"),  # der Zettel ist von OBI
+])
+def test_kassenzettel_behaelt_sinn(bisher, neu):
+    v = erkennen.Vorschlag(Path("1.jpg"), art="Kassenzettel", absender="OBI Markt")
+    assert ablage.dateiname(v, bisher) == neu
+    assert ablage.dateiname(erkennen.Vorschlag(Path("1.jpg"), art="Kassenzettel", hinweise=[erkennen.UNSICHER]), "Druckerpatronen.jpg") == "Kassenzettel Druckerpatronen"
 
 
 @pytest.mark.parametrize("bisher,bleibt", [
@@ -455,8 +544,35 @@ def test_mehrere_belege_erst_nachsehen(monkeypatch, tmp_path):
     assert erkennen.MEHRERE in ergebnis([d("1", "Erfundene GmbH")]).hinweise and erkennen.MEHRERE in ergebnis([]).hinweise
 
 
+def test_mehrere_belege_gleiches_thema():
+    m = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"], ["ING", "DKB"], ["Weg 7"])
+    text = "ING-DiBa ING DKB Maler Weber Dach Huber Kita Sonnenschein Max Mustermann Erika Mustermann Paul Mustermann Lena Mustermann Weg 7"
+
+    def pruefen(kategorie, *dokumente):
+        v = erkennen.Vorschlag(Path("a.pdf"), kategorie=kategorie, text=text, absender=dokumente[0][0])
+        liste = [{"seiten": str(i), "art": "Beleg", "absender": a, "person": p, "bereich": b} for i, (a, b, p) in enumerate(dokumente, 1)]
+        return erkennen.mehrere_pruefen(v, liste, text, m), v
+
+    def ergebnis(*a):
+        return pruefen(*a)[0]
+
+    miete, zinsen, kita, lohn = "miete_werbungskosten", "kapital_ertraege", "kind_betreuung", "arbeit_einnahmen"
+    assert ergebnis(miete, ("Maler Weber", miete, ""), ("Dach Huber", miete, "")) == ""  # zwei Rechnungen zur selben Immobilie
+    assert ergebnis(zinsen, ("ING", zinsen, "Max Mustermann"), ("ING-DiBa", zinsen, "Erika Mustermann")) == ""
+    assert ergebnis(kita, ("Kita Sonnenschein", kita, "Paul Mustermann"), ("Maler Weber", kita, "Max Mustermann")) == ""
+    assert ergebnis(miete, ("Maler Weber", miete, ""), ("Gibt Esnicht", miete, "")) == ""
+    # Ein Thema, nur nicht sicher welches: gelb statt Fehler
+    assert ergebnis(miete, ("Maler Weber", "handwerker", ""), ("Dach Huber", "handwerker", "")) == "Bereich bitte bestätigen"
+    hinweis, v = pruefen(kategorien.UNKLAR, ("Maler Weber", miete, ""), ("Dach Huber", miete, ""))
+    assert (hinweis, v.kategorie, v.wer) == ("Bereich bitte bestätigen", miete, "Weg 7")
+    # Verschiedene Ordner: weiterhin ein Fehler
+    for a in ((zinsen, ("ING", zinsen, ""), ("DKB", zinsen, "")), (kita, ("Kita Sonnenschein", kita, "Paul Mustermann"), ("Maler Weber", kita, "Lena Mustermann")),
+              (lohn, ("Maler Weber", lohn, "Max Mustermann"), ("Dach Huber", lohn, "Erika Mustermann")), (miete, ("Maler Weber", miete, ""), ("Dach Huber", "handwerker", ""))):
+        assert ergebnis(*a).startswith("FEHLER: 2 Belege"), a
+
+
 @pytest.mark.parametrize("bisher,art,neu", [
-    ("Rechnung 12.pdf", "Zahnreinigung", "Rechnung Zahnreinigung Weber 26.01.26"), ("Rechnung_0815.pdf", "Kassenzettel", "Rechnung Weber"),
+    ("Rechnung 12.pdf", "Zahnreinigung", "Rechnung Zahnreinigung Weber 26.01.26"), ("Rechnung_0815.pdf", "Kassenzettel", "Rechnung_0815"),
     ("RECHNUNG.pdf", "Quittung", "Rechnung Weber 26.01.26"), ("Rechnung 12.pdf", "Handwerkerrechnung", "Handwerkerrechnung Weber 26.01.26"),
     ("Abrechnung 1.pdf", "Hausgeld", "Hausgeld Weber 26.01.26"), ("scan.pdf", "Zahnreinigung", "Zahnreinigung Weber 26.01.26")])
 def test_rechnung_bleibt_rechnung(bisher, art, neu):

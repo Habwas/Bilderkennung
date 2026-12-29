@@ -573,9 +573,19 @@ class Erweiterung:
 
     def auswahl(self, namen: list[str]) -> dict[str, list[str]]:
         """Öffnet bei einem Beleg die Liste „Verschieben“, liest Kinder, Konten und Objekte und bricht wieder ab."""
-        name = next((n for n in namen if namen.count(n) == 1), None)
-        if not name:
-            return {}
+        fund: dict[str, list[str]] = {}
+        einmalige = [n for n in namen if namen.count(n) == 1][:2]
+        for i, name in enumerate(einmalige, 1):  # klappt es beim ersten Beleg nicht, noch ein Versuch beim zweiten
+            try:
+                fund = self._auswahl_bei(name)
+            except PortalFehler:
+                if i == len(einmalige):
+                    raise
+            if any(fund.values()):
+                break
+        return fund
+
+    def _auswahl_bei(self, name: str) -> dict[str, list[str]]:
         # Zeigt schon die Seite selbst die Namen an, hilft das, falls die Liste nicht lesbar ist
         seite: dict[str, list[str]] = {}
         for r in self.ruf("texte"):

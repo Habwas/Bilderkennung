@@ -15,9 +15,9 @@ from tkinter import filedialog, messagebox, simpledialog
 
 import ttkbootstrap as ttk
 
-from steuerakte import ablage, anmeldung, bericht, erkennen, gelernt, kategorien, mandant
+from steuerakte import ablage, anmeldung, bericht, erkennen, gelernt, kategorien, mandant, zeit
 
-SPALTEN = {"original": ("Original", 200), "name": ("Neuer Name", 300), "bereich": ("Bereich", 330), "hinweise": ("Bitte prüfen", 300)}
+SPALTEN = {"original": ("Original", 200), "name": ("Neuer Name", 270), "bereich": ("Bereich", 280), "hinweise": ("Bitte prüfen", 420)}
 
 
 def lesbar(k: kategorien.Kategorie) -> str:
@@ -45,9 +45,20 @@ FRAGEN = {
 }
 
 
+def uebersicht(m: mandant.Mandant) -> str:
+    """Was vor dem ersten Beleg über den Mandanten bekannt ist. Fehlt hier etwas, das in ADDISON steht, wurde es nicht gelesen."""
+    teile = (("Konten", m.konten), ("Kinder", m.kinder), ("Immobilien", m.objekte))
+    return "Aus ADDISON bekannt:  " + "   |   ".join(f"{titel}: {', '.join(werte) or 'keine gefunden'}" for titel, werte in teile)
+
+
 class Fenster(ttk.Window):
     def __init__(self):
         super().__init__(title="Steuerakte sortieren", themename="flatly", size=(1200, 680), minsize=(850, 450))
+        # Bei 125 oder 150 % Windows-Skalierung ist die Schrift größer, dann müssen es Fenster und Spalten auch sein
+        breit, hoch = self.winfo_screenwidth(), self.winfo_screenheight()
+        faktor = max(1.0, min(self.winfo_fpixels("1i") / 96, breit * 0.95 / 1200))
+        b, h = int(1200 * faktor), int(min(680 * faktor, max(450, hoch * 0.85)))
+        self.geometry(f"{b}x{h}+{max(0, (breit - b) // 2)}+{max(0, (hoch - h) // 3)}")
         self.post: queue.Queue = queue.Queue()
         self.personen: dict[str, str] = {}  # gelesener Name -> "" oder "ehegatte", nur für diese Liste
         self.abgeleitet = ""  # Ehegatte aus den Lohnbescheinigungen, nur für diese Liste und nie gespeichert
@@ -88,6 +99,10 @@ class Fenster(ttk.Window):
         ttk.Label(self, textvariable=self.status, padding=(10, 0)).pack(fill="x")
         self.balken = ttk.Progressbar(self)
         self.balken.pack(fill="x", padx=10, pady=6)
+        self.uhr, self.zeiten = zeit.Uhr(), tk.StringVar()
+        ttk.Label(self, textvariable=self.zeiten, padding=(10, 0)).pack(fill="x")
+        self.bekannt = tk.StringVar()
+        ttk.Label(self, textvariable=self.bekannt, padding=(10, 0), bootstyle="secondary").pack(fill="x")
 
         unten = ttk.Frame(self, padding=10)
         unten.pack(side="bottom", fill="x")
@@ -107,7 +122,7 @@ class Fenster(ttk.Window):
         self.liste = ttk.Treeview(mitte, columns=list(SPALTEN), show="headings", selectmode="extended")
         for s, (titel, breite) in SPALTEN.items():
             self.liste.heading(s, text=titel)
-            self.liste.column(s, width=breite)
+            self.liste.column(s, width=int(breite * faktor))
         rolle = ttk.Scrollbar(mitte, command=self.liste.yview)
         self.liste.configure(yscrollcommand=rolle.set)
         rolle.pack(side="right", fill="y")
@@ -191,9 +206,11 @@ class Fenster(ttk.Window):
         self.gelesen_fuer, self.m, self.personen = m.name or "Ohne Mandant", m, {}
         self.abgeleitet = ""
         self.paar.set("")
+        self.bekannt.set("")
         self.stopp.clear()
         self.schalten(True)
         self.balken.configure(maximum=len(dateien), value=0)
+        self.uhr.start()
         threading.Thread(target=self.arbeiten, args=(dateien, m), daemon=True).start()
 
     # --- ADDISON Direkt ---
@@ -239,6 +256,8 @@ class Fenster(ttk.Window):
         self.paar.set("")
         self.stopp.clear()
         self.schalten(True)
+        self.uhr.leeren()
+        self.bekannt.set("")
         self.portal_belege = queue.Queue()
         threading.Thread(target=self.portal_arbeiten, args=(portal, None if eigener else erweiterung, adresse, m, self.portal_belege, nummer, jahr), daemon=True).start()
 
@@ -399,6 +418,7 @@ class Fenster(ttk.Window):
             fund = p.auswahl(p.namen())
         except Exception as e:  # ohne Auswahl geht es weiter, dann wird von Hand eingetippt
             bericht.schreiben("Auswahl nicht gelesen", e, p.kontext.pages, klartext=type(e).__name__ == "PortalFehler")
+            self.post.put(("auswahl", m))
             return m
         m = replace(m, kinder=fund.get("kind") or m.kinder, konten=fund.get("konto") or m.konten, objekte=fund.get("objekt") or m.objekte)
         self.post.put(("auswahl", m))
@@ -418,6 +438,7 @@ class Fenster(ttk.Window):
             elif namen.count(name) > 1:
                 v = erkennen.Vorschlag(Path(name), hinweise=["Mehrere Belege heißen gleich, bitte in ADDISON von Hand"])
             else:
+                self.post.put(("datei", None))
                 try:
                     datei = p.herunterladen(name, ordner, i)
                 except Exception as e:
@@ -440,6 +461,7 @@ class Fenster(ttk.Window):
             if self.stopp.is_set():
                 break
             self.post.put(("status", f"{i} von {len(belege)}: {neu} wird einsortiert …"))
+            self.post.put(("datei", None))
             k = kategorien.NACH_SCHLUESSEL[schluessel]
             if k.je in FELD:  # „Paul Mustermann“ eingetippt, in ADDISON heißt er nur „Paul“
                 moeglich = getattr(m, FELD[k.je])
@@ -484,11 +506,14 @@ class Fenster(ttk.Window):
             return
         self.stopp.clear()
         self.balken.configure(value=0, maximum=len(bereit))
+        self.uhr.start()
         self.schalten(True)
         self.portal_belege.put(("einsortieren", bereit))
 
     def schalten(self, laeuft: bool) -> None:
         self.laeuft = laeuft
+        if not laeuft:
+            self.uhr.stopp()
         for k in (*self.knoepfe, self.ablegen_knopf):
             k.configure(state="disabled" if laeuft else "normal")
         self.wahl.configure(state="disabled" if laeuft else "readonly")
@@ -508,6 +533,7 @@ class Fenster(ttk.Window):
                     schluss = "Angehalten. Die Liste ist nicht vollständig."
                     break
                 self.post.put(("status", f"{i} von {len(dateien)}: {datei.name} wird gelesen …"))
+                self.post.put(("datei", None))
                 v = erkennen.erkennen(datei, m, ki)
                 if datei in gleiche:
                     v.hinweise.append(f"Gleicher Inhalt wie {gleiche[datei].name}")
@@ -525,8 +551,11 @@ class Fenster(ttk.Window):
             art, inhalt = self.post.get()
             if art == "status":
                 self.status.set(inhalt)
+            elif art == "datei":
+                self.uhr.neue_datei()
             elif art == "auswahl":
                 self.m = inhalt
+                self.bekannt.set(uebersicht(inhalt))
             elif art == "mandant":
                 self.m, self.gelesen_fuer = inhalt, inhalt.name
                 self.wahl.set(inhalt.name + (f" und {inhalt.ehegatte}" if inhalt.ehegatte else ""))
@@ -534,6 +563,7 @@ class Fenster(ttk.Window):
                 self.mandant_waehlen(*inhalt)
             elif art == "anzahl":
                 self.balken.configure(value=0, maximum=max(1, inhalt))
+                self.uhr.start()
             elif art == "frage":
                 self.status.set("Bitte im Browser anmelden und den Ordner öffnen.")
                 auftraege, text = inhalt
@@ -552,21 +582,26 @@ class Fenster(ttk.Window):
                 self.einsortieren_knopf.configure(state="disabled")
                 self.status.set(inhalt or "Der Browser ist geschlossen.")
             elif art == "erledigt":
+                self.uhr.datei_fertig()
                 self.eintraege[inhalt]["erledigt"] = True
                 self.zeigen(inhalt)
                 self.balken.step(0.999)
             elif art == "misslungen":
                 zeile, name, grund = inhalt
+                self.uhr.datei_fertig(zaehlt=False)
                 self.eintraege[zeile].update(portal=name, geprueft=False, hand=True)
                 self.eintraege[zeile]["v"].hinweise.append(grund)
                 self.zeigen(zeile)
             elif art == "vorschlag":
                 inhalt, name = inhalt if isinstance(inhalt, tuple) else (inhalt, None)
+                self.uhr.datei_fertig(zaehlt=not inhalt.bleibt and not any(h.startswith("Nicht heruntergeladen") for h in inhalt.hinweise))
                 zeile = self.liste.insert("", "end")
                 if self.abgeleitet and inhalt.text:  # gelesen wurde noch ohne den Ehegatten
                     erkennen.mensch_pruefen(inhalt, self.m)
                 self.schon_beantwortet(inhalt)
-                self.eintraege[zeile] = {"v": inhalt, "name": ablage.dateiname(inhalt, name or ""), "geprueft": inhalt.sicher, "portal": name}
+                neu = ablage.dateiname(inhalt, name or "")
+                self.eintraege[zeile] = {"v": inhalt, "name": neu, "geprueft": inhalt.sicher, "portal": name,
+                                         "vorschlag": neu, "original": ablage.sauber(ablage.ohne_endung(name or inhalt.datei.name))}
                 self.zeigen(zeile)
                 self.ehegatte_ableiten()
                 self.balken.step(0.999)
@@ -580,6 +615,7 @@ class Fenster(ttk.Window):
                 self.status.set("Es geht seit einigen Minuten nicht weiter. Der letzte Schritt steht im Fehlerbericht.")
         else:
             self.gemeldet = False
+        self.zeiten.set(self.uhr.text())
         self.after(200, self.abholen)
 
     def mandant_waehlen(self, auftraege: queue.Queue, funde: list[dict]) -> None:
@@ -696,13 +732,16 @@ class Fenster(ttk.Window):
         f.transient(self)
         r = ttk.Frame(f, padding=14)
         r.pack(fill="both", expand=True)
-        name = ttk.Entry(r, width=70)
-        name.insert(0, e["name"])
+        # Zur Auswahl stehen immer der Vorschlag und der Originalname, eintippen geht auch
+        name = ttk.Combobox(r, width=68, values=list(dict.fromkeys(n for n in (e["name"], e["vorschlag"], e["original"]) if n)))
+        name.set(e["name"])
         bereich = ttk.Combobox(r, state="readonly", values=list(NAMEN), width=68, height=20)
         wer = ttk.Combobox(r, state="readonly", width=68)
         for i, (titel, feld) in enumerate((("Neuer Name", name), ("Bereich", bereich))):
             ttk.Label(r, text=titel).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=4)
             feld.grid(row=i, column=1, pady=4)
+        ttk.Button(r, text="Originalname", command=lambda: name.set(e["original"]), bootstyle="secondary",
+                   state="normal" if e["original"] else "disabled").grid(row=0, column=2, padx=(8, 0))
         r.columnconfigure(0, minsize=190)  # damit das Fenster beim Wechsel nicht springt
         frage, hinweis = ttk.Label(r), ttk.Label(r, wraplength=480, justify="left", bootstyle="secondary")
 
@@ -750,7 +789,7 @@ class Fenster(ttk.Window):
             if not ablage.sauber(name.get()) or not k:
                 messagebox.showinfo("Ändern", "Bitte Name und Bereich ausfüllen.", parent=f)
                 return
-            if ablage.nur_zahlen(name.get()):
+            if ablage.nur_zahlen(name.get()) and ablage.sauber(name.get()) != e["original"]:  # den Originalnamen darf ein Mensch behalten
                 messagebox.showinfo("Ändern", "Der Name darf nicht nur aus Zahlen bestehen.", parent=f)
                 return
             if k.je and not gehoert:
@@ -774,7 +813,7 @@ class Fenster(ttk.Window):
             self.ehegatte_ableiten()
             f.destroy()
 
-        self.felder = {"bereich": bereich, "wer": wer, "frage": frage, "hinweis": hinweis, "wechsel": gewechselt, "fertig": uebernehmen}  # für den Test
+        self.felder = {"name": name, "bereich": bereich, "wer": wer, "frage": frage, "hinweis": hinweis, "wechsel": gewechselt, "fertig": uebernehmen}  # für den Test
         ttk.Button(r, text="Übernehmen", command=uebernehmen).grid(row=5, column=1, sticky="e", pady=(10, 0))
         f.grab_set()
 
