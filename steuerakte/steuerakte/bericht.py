@@ -15,6 +15,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
+STAND = "29.12.2026, 15:30"  # bei jeder Änderung am Programm anpassen: steht im Fenstertitel und im Fehlerbericht
 DATEI = Path(__file__).resolve().parent.parent / "Fehlerbericht.txt"
 HAENGT_NACH = 240  # Sekunden ohne neuen Schritt
 _schloss = threading.Lock()
@@ -113,7 +114,7 @@ def aufbau(seiten) -> list[str]:
 
 def schreiben(was: str, fehler: BaseException | None = None, seiten=(), klartext: bool = False) -> None:
     """klartext: Die Meldung stammt aus diesem Programm und enthält keine Mandantendaten."""
-    z = ["", "=" * 70, f"{datetime.now():%d.%m.%Y %H:%M:%S}  {was}"]
+    z = ["", "=" * 70, f"{datetime.now():%d.%m.%Y %H:%M:%S}  {was}   (Stand {STAND})"]
     if fehler:
         z.append(f"Fehler: {type(fehler).__name__}: {fehler if klartext else anonym(str(fehler))[:600]}")
         z += [f"  in {Path(s.filename).name}:{s.lineno} {s.name}" for s in traceback.extract_tb(fehler.__traceback__)[-8:]]

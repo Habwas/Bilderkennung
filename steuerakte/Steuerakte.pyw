@@ -53,7 +53,7 @@ def uebersicht(m: mandant.Mandant) -> str:
 
 class Fenster(ttk.Window):
     def __init__(self):
-        super().__init__(title="Steuerakte sortieren", themename="flatly", size=(1200, 680), minsize=(850, 450))
+        super().__init__(title=f"Steuerakte sortieren   (Stand {bericht.STAND})", themename="flatly", size=(1200, 680), minsize=(850, 450))
         # Bei 125 oder 150 % Windows-Skalierung ist die Schrift größer, dann müssen es Fenster und Spalten auch sein
         breit, hoch = self.winfo_screenwidth(), self.winfo_screenheight()
         faktor = max(1.0, min(self.winfo_fpixels("1i") / 96, breit * 0.95 / 1200))
