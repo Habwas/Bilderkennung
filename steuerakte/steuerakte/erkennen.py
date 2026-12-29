@@ -52,9 +52,11 @@ Nie der Empfänger. Bei einem Kassenzettel der Name des Ladens, in dem eingekauf
 - person: Name des Menschen, um den es geht (Arbeitnehmer, Rentner, betreutes Kind), sonst leer
 - kind: Name des Kindes, wenn es um ein Kind geht, sonst leer
 - konto: bei Banken und Depots der Name der Bank und die Konto- oder Depotnummer, genau wie im Text, sonst leer
+Gemeint ist die Bank, die das Schreiben geschickt hat, nicht ein Auszahlungs- oder Referenzkonto bei einer anderen Bank.
 - objekt: bei Vermietung Straße und Hausnummer der vermieteten Immobilie, genau wie im Text, sonst leer
 - mehrere: true nur, wenn mehrere voneinander unabhängige Dokumente im Text stehen
-- bereich: der passende Schlüssel aus der Liste. "unklar", wenn keiner sicher passt.
+- bereich: der passende Schlüssel aus der Liste. "unklar", wenn keiner sicher passt. Bescheinigt eine Bank Kapitalerträge, Zinsen, Dividenden \
+oder Kapitalertragsteuer, ist es kapital_ertraege.
 
 Bereiche:
 """
@@ -341,7 +343,7 @@ _KURZ = {"spk": "sparkasse", "spark": "sparkasse", "ksk": "kreissparkasse", "ksp
          "coba": "commerzbank", "cobank": "commerzbank", "deuba": "deutschebank", "db": "deutschebank", "hvb": "hypovereinsbank", "pb": "postbank", "tr": "traderepublic"}
 _GANZ = {"deutschebank", "postbank", "bwbank", "apobank"}  # ohne „bank“ bliebe kein eindeutiger Name übrig
 _KONTOART = {"depot", "wertpapierdepot", "konto", "girokonto", "gemeinschaftskonto", "sparkonto", "sparbuch", "tagesgeld", "tagesgeldkonto", "festgeld",
-             "festgeldkonto", "bank", "nr", "nummer", "depotnummer", "kontonummer", "iban", "aktiengesellschaft", "niederlassung", "se", "eg"}
+             "festgeldkonto", "invest", "investment", "investments", "fonds", "deutschland", "bank", "nr", "nummer", "depotnummer", "kontonummer", "iban", "aktiengesellschaft", "niederlassung", "se", "eg"}
 _RECHTSFORM = {"ag", "eg", "se", "gmbh", "kg", "aktiengesellschaft"}
 
 
@@ -418,6 +420,10 @@ def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> l
     def ziffern_in(t: str) -> list[str]:
         return re.findall(r"\d+", re.sub(r"(?<=\d)[ ./-](?=\d)", "", t))
 
+    # Hat eine bekannte Bank das Schreiben geschickt, zählen nur ihre Einträge. Die Nummer im Text kann ein Auszahlungskonto anderswo sein.
+    vom = {x: bank_passt(x, absender) for x in konten} if absender else {}
+    if any(vom.values()):
+        konten = [x for x in konten if vom[x] == max(vom.values())]
     genau = [x for x in konten if (n := nummer(x)) and any(gleich(n, z) for z in ziffern_in(text))]
     if genau:
         return einer(genau)
@@ -427,8 +433,6 @@ def konto_finden(konten: list[str], text: str, absender: str, gelesen: str) -> l
     if not treffer and not re.search(r"bank|sparkasse", normal(f"{absender} {gelesen}")):
         # Die Bank steht nur irgendwo im Text. Kommt der Beleg von einer anderen Bank, zählt das nicht.
         treffer = [x for x in konten if (b := bankworte(x, True)) and b <= bankworte(text)]
-    if len(treffer) > 1 and any(re.search(r"\d", x) for x in treffer) and any(len(z) >= 5 for z in ziffern_in(gelesen)):
-        return treffer  # der Beleg nennt eine Nummer, die zu keinem Eintrag passt
     return einer(treffer)
 
 
@@ -455,6 +459,32 @@ def objekt_finden(objekte: list[str], text: str) -> list[str]:
         if (nr, zusatz or "") in folgt or folgt and not any(n for n, _ in folgt):
             treffer.append(x)
     return treffer
+
+
+# So etwas schreibt eine Bank nur zu Kapitalvermögen. „Lohnsteuerbescheinigung“ gehört nicht dazu.
+_KAPITAL = re.compile(r"(?i)kapitalertr[aä]g|kapitaleink|\b(?:jahres)?steuerbescheinigung|ertr[aä]gnis(?:aufstellung|übersicht)|zinsertr[aä]g|zinsgutschrift|zinsbescheinigung|"
+                      r"dividend|abgeltungs?steuer|sparer-?\s?pauschbetrag|freistellungsauftrag|anlage kap\b|verlustverrechnung|thesaurier|vorabpauschale")
+_KEIN_KAPITAL = re.compile(r"(?i)riester|rürup|basisrente|altersvorsorgevertrag|§ ?92 estg|lohnsteuerbescheinigung|finanzamt[^\n]{0,40}\n[^§]{0,400}bescheid (?:für|über)")
+
+
+def bank_im_kopf(konten: list[str], text: str) -> str:
+    """Name der einen bekannten Bank, die ganz oben oder ganz unten im Schreiben steht. Leer, wenn es keine oder mehrere sind."""
+    zeilen = [z for z in text.splitlines() if z.strip()]
+    for teil in (zeilen[:12], zeilen[-6:]):
+        da = bankworte("\n".join(teil))
+        namen = {re.sub(r"[\s,;]*(?:,.*|\b\w*\d.*)$", "", x).strip() or x: b for x in konten if (b := bankworte(x, True)) and b <= da}
+        if namen and len({frozenset(b) for b in namen.values()}) == 1:
+            return max(namen, key=len)
+        if namen:
+            return ""
+    return ""
+
+
+def kapital_von_bank(text: str, absender: str, konten: list[str]) -> bool:
+    """Eine Bank hat etwas zu Kapitalerträgen geschickt. Das ist eindeutig, egal was die KI als Bereich meint."""
+    if not absender or not _KAPITAL.search(text) or _KEIN_KAPITAL.search(text):
+        return False
+    return any(bank_passt(x, absender) for x in konten) or bool(re.search(r"bank\b|sparkasse|\bing\b|\bdkb\b", normal(absender)))
 
 
 FEHLER = "FEHLER:"  # nicht zuzuordnen, bleibt liegen, bis ein Mensch es auswählt
@@ -593,13 +623,18 @@ def deuten(datei: Path, antwort: dict, text: str, m: Mandant) -> Vorschlag:
     v.gelesen = {je: a[je][:80] for je in ("person", "kind", "konto", "objekt") if a[je] and _steht_da(a[je], text)}
     if set(_woerter(a["absender"])) & set(normal(text).split()):
         v.absender = a["absender"][:60]
+    elif _KAPITAL.search(text) and not _KEIN_KAPITAL.search(text) and (bank := bank_im_kopf(m.konten, text)):
+        v.absender = bank[:60]
     else:
         v.hinweise.append(UNSICHER)
     v.ki_bereich = a["bereich"]
-    if v.absender and (frueher := gelernt.nachsehen(v.absender, v.art)) and frueher[0] != a["bereich"]:
+    frueher = gelernt.nachsehen(v.absender, v.art) if v.absender else None
+    if frueher and frueher[0] != a["bereich"]:
         a["bereich"] = frueher[0]
         if not frueher[1]:
             v.hinweise.append("Bereich wie beim letzten Mal, bitte bestätigen")
+    elif not frueher and not a["bereich"].startswith(("kapital_", "miete_")) and kapital_von_bank(text, v.absender, m.konten):
+        a["bereich"] = "kapital_ertraege"
     k = kategorien.NACH_SCHLUESSEL.get(a["bereich"])
     if k:
         v.kategorie = k.schluessel

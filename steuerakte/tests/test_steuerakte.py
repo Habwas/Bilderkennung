@@ -281,9 +281,34 @@ def test_konto_wie_in_addison():
         return erkennen.konto_finden(konten, text, absender, gelesen)
 
     assert funde("ing.diba Zinsen", "ing.diba") == ["ING DiBa AG, 1234567"]  # der zweite Eintrag ist nur unvollständig angelegt
-    assert len(funde("ING 7777777", "ING", "ING 7777777")) == 2  # fremde Nummer: lieber fragen
+    assert funde("ING Depot 7777777", "ING", "ING 7777777") == ["ING DiBa AG, 1234567"]  # die Bank ist klar, das Depot hat oft eine andere Nummer
+    assert funde("ING Steuerbescheinigung, Auszahlung auf DKB 9876 543210", "ING-DiBa AG", "DKB 9876 543210") == ["ING DiBa AG, 1234567"]  # Referenzkonto zählt nicht
     assert funde("Depot 12345678", "Unbekannt") == [konten[2]]  # im Beleg nur die Kontonummer, in ADDISON die ganze IBAN
     assert funde("IBAN DE99 1203 0000 9876 5432 10", "DKB") == [konten[3]]
+
+
+def test_kapital_von_der_bank(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    m = Mandant("Max Mustermann", konten=["ING DiBa AG, 1234567", "ING DiBa", "DWS Invest Fonds, DE12 3456 7890 0012 3456 78", "Sparkasse Zwickau"])
+
+    def v(text, bereich="unklar", absender="", **a):
+        return erkennen.deuten(Path("a.pdf"), {"art": "Bescheinigung", "absender": absender, "bereich": bereich, **a}, text + "\nMax Mustermann", m)
+
+    for bereich in ("unklar", "bankverbindung", "sonderausgaben_sonstiges", "kapital_ertraege"):  # was die KI meint, ist hier egal
+        x = v("ING-DiBa AG\nSteuerbescheinigung 2025\nHöhe der Kapitalerträge 12,00", bereich, "ING-DiBa AG")
+        assert (x.kategorie, x.wer, x.hinweise) == ("kapital_ertraege", "ING DiBa AG, 1234567", []), bereich
+    assert ablage.dateiname(erkennen.Vorschlag(Path("scan.pdf"), art="Jahressteuerbescheinigung", absender="ING")) == "Steuerbescheinigung ING"
+    x = v("DWS Investment GmbH\nErträgnisaufstellung 2025", absender="DWS Investment GmbH")
+    assert (x.kategorie, x.wer, x.sicher) == ("kapital_ertraege", "DWS Invest Fonds, DE12 3456 7890 0012 3456 78", True)
+    # Absender nicht gelesen, die Bank steht aber klar im Briefkopf
+    x = v("Sparkasse Zwickau\nKapitalertragsteuer 2025\nZinserträge", absender="Erfunden GmbH")
+    assert (x.absender, x.kategorie, x.wer, x.hinweise) == ("Sparkasse Zwickau", "kapital_ertraege", "Sparkasse Zwickau", [])
+    # Das gehört nicht hierher
+    assert v("Finanzamt Zwickau\nBescheid für 2025 über Einkommensteuer\nKapitalerträge 12,00\nErstattung auf ING", "allgemein_sonstiges", "Finanzamt Zwickau").kategorie == "allgemein_sonstiges"
+    assert v("Sparkasse Zwickau\nLohnsteuerbescheinigung 2025", "arbeit_einnahmen", "Sparkasse Zwickau").kategorie == "arbeit_einnahmen"
+    assert v("DWS Riester Bescheinigung nach § 92 EStG, Kapitalerträge", "altersvorsorge", "DWS").kategorie == "altersvorsorge"
+    assert v("Sparkasse Zwickau Darlehenszinsen 2025", "unklar", "Sparkasse Zwickau").kategorie == "unklar"
+    assert v("Commerzbank AG\nSteuerbescheinigung 2025", "unklar", "Commerzbank AG").hinweise == ["FEHLER: Konto oder Depot nicht zuzuordnen, im Beleg steht „Commerzbank AG“"]
 
 
 def test_objekt_finden():

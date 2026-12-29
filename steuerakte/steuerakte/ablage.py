@@ -20,7 +20,7 @@ KUERZEL = {"deutsches rotes kreuz": "DRK", "deutsche rentenversicherung": "DRV",
            "allgemeiner deutscher automobil": "ADAC", "vereinigte lohnsteuerhilfe": "VLH"}  # hier weitere ergänzen
 _RECHTSFORM = re.compile(r"(?i)[\s,]+(?:gemeinnützige\s+)?(?:g?gmbh(?:\s*&\s*co\.?\s*kg)?|e\.\s*v\.?|ev|ag|kg|ohg|gbr|ug|se|eg|mbh)\s*$")
 # Gleiches soll immer gleich heißen; hier weitere ergänzen
-ARTEN = {"zuwendungsbestätigung": "Spendenbescheinigung", "spendenquittung": "Spendenbescheinigung", "spendenbestätigung": "Spendenbescheinigung"}
+ARTEN = {"jahressteuerbescheinigung": "Steuerbescheinigung", "zuwendungsbestätigung": "Spendenbescheinigung", "spendenquittung": "Spendenbescheinigung", "spendenbestätigung": "Spendenbescheinigung"}
 _ANHANG = re.compile(r"(?i)^(\w{6,}?)s?(?:bescheinigung|bestätigung)$")
 # Vorspann ohne Aussage: „Mitteilung über Rentenleistung“ -> „Rentenleistung“
 _VORSPANN = re.compile(r"(?i)^(?:(?:ausdruck|mitteilung|bescheinigung|bestätigung|schreiben|information|nachweis|kopie|elektronische[rn]?|jährliche[rn]?)\s+"

@@ -15,7 +15,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-STAND = "29.12.2026, 15:30"  # bei jeder Änderung am Programm anpassen: steht im Fenstertitel und im Fehlerbericht
+STAND = "29.12.2026, 15:45"  # bei jeder Änderung am Programm anpassen: steht im Fenstertitel und im Fehlerbericht
 DATEI = Path(__file__).resolve().parent.parent / "Fehlerbericht.txt"
 HAENGT_NACH = 240  # Sekunden ohne neuen Schritt
 _schloss = threading.Lock()
