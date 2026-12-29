@@ -8,6 +8,7 @@ Voneinander unabhängige Programme:
 | `dokument_auslesen/` | Einzelne Dokumente mit Ollama auslesen, samt Paket `rechnungsassistent` | `Oberflaeche.pyw` oder `python auslesen.py Datei.pdf` |
 | `addison/api_erkunden/` | Findet auf einem Rechner mit ADDISON alle ansprechbaren Schnittstellen und Befehle | `start.bat` |
 | `addison/anbindung/` | Liest einen Mandanten direkt aus ADDISON (Name, Ehegatte, Kinder, Konten), ändert nichts | `Test-starten.bat` |
+| `addison/buchen/` | Belege mit lokaler KI lesen, kontieren und als offenen Stapel in ADDISON buchen (am echten ADDISON noch ungeprüft) | `Buchen-Einrichten.bat`, danach `Buchen-Start.bat` |
 | `addison/erkenntnisse/` | Was über die Anbindung an ADDISON bekannt, geprüft und noch offen ist | `LIESMICH.md` lesen |
 | `addison/webseite_aufnehmen/` | Zeichnet auf, wie die Webseite ADDISON Direkt bedient wird | `start.bat` |
 

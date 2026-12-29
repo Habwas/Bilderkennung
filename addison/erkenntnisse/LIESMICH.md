@@ -51,6 +51,9 @@ Stolperstellen:
 ### Gefunden, noch nicht ausprobiert
 
 - Buchungsimport: `RwBuchungsImport` in `AFibu.dll`, Start mit `StartImport(Mandant, Datei)`. Nennt je Buchung Erfolg oder Fehler. **Achtung:** Laut Beschreibung wird die Importdatei standardmäßig gesichert und gelöscht (`m_SichernUndLoeschen`).
+  - Format: Laut Anleitungen anderer Anbieter liest ADDISON DATEV-Buchungsstapel (EXTF) ein, von Hand über Rechnungswesen → weitere → Datenübernahme → Datev. (Gefunden)
+  - Für DATEV-Dateien vermutlich `str_ImportVariante = Extension` und in `strTreiberName` der Name des Treibers aus `boext\DTVIMPEX.dll`. Der genaue Name ist offen. (Vermutet)
+  - `../buchen/` nutzt diesen Weg. `Verbindung-testen.bat` dort sucht den Treibernamen.
 - Kostenrechnung: `KostBuchungsImport` in `AKost.dll`.
 - Postbuch: `KanzPostbuch` in `Akanzlei.dll` mit `NewEntry`, `ValidateEntry`, `StoreEntry`; Dokumente über `AddDokument`.
 - Lohn: `ALohn.dll`.
@@ -103,4 +106,5 @@ Technisch wichtig: Die Klasse `Bankverbindung` hat `Kontoinhaber` und `KontoInha
 | Ordner | Wofür |
 |---|---|
 | `../api_erkunden/` | Listet alle Schnittstellen und Befehle eines Rechners mit ADDISON auf |
+| `../buchen/` | Belege mit lokaler KI kontieren und buchen |
 | `../anbindung/` | Liest Mandanten und Eingänge, mit Tests an einem nachgebauten ADDISON |

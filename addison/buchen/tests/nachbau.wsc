@@ -1,0 +1,90 @@
+<?xml version="1.0"?>
+<package>
+<component id="AddBOManager">
+<public><method name="Connect"/><method name="Close"/><property name="IsOpen"><get/></property><property name="GetMandant"><get/><parameter name="nr"/></property></public>
+<script language="JScript"><![CDATA[
+var offen = 0;
+function Connect() { offen = 1; } function Close() { offen = 0; } function get_IsOpen() { return offen; }
+function get_GetMandant(nr) { return nr == 10023 ? {m_Name: "Tischlerei Mustermann GmbH"} : null; }
+]]></script>
+</component>
+<component id="Liste">
+<public><method name="Fuellen"><parameter name="a"/></method><property name="GetFirst"><get/></property><property name="GetNext"><get/></property></public>
+<script language="JScript"><![CDATA[
+var a = [], n = 0;
+function Fuellen(x) { a = x; } function get_GetFirst() { n = 0; return a[0]; } function get_GetNext() { n++; return n < a.length ? a[n] : null; }
+]]></script>
+</component>
+<component id="AddFibuProjectImp">
+<public><method name="AttachMandantenNr"><parameter name="nr"/></method><property name="SearchFibuWJ"><get/><parameter name="m"/><parameter name="j"/></property></public>
+<script language="JScript"><![CDATA[
+function AttachMandantenNr(nr) { }
+function tag(j, m, t) { return new Date(j, m - 1, t).getVarDate(); }
+function liste(a) { var c = createComponent("Liste"); c.Fuellen(a); return c; }
+function konto(nr, name, steuer, benutzt) { return {m_KontoNr: nr, m_Name: name, m_Gesperrt: 0, HasBuchungen: benutzt, m_SteuerSL: function (d) { return steuer; }}; }
+function stapel() {
+  var fso = new ActiveXObject("Scripting.FileSystemObject"), pfad = new ActiveXObject("WScript.Shell").ExpandEnvironmentStrings("%NACHBAU_STAPEL%");
+  if (!fso.FileExists(pfad)) return {m_Count: 0, SetFilterOnOffeneBuchStapel: function () { }, Get: function (i) { return null; }};
+  var z = fso.OpenTextFile(pfad).ReadAll().split("\r\n"), name = z[0], b = [];
+  for (var i = 1; i < z.length; i++) if (z[i]) { var f = z[i].split("|"); b.push({SeekKontierZeile: function (p) { }, m_Konto: f[0], m_Gegenkonto: f[1], m_Betrag: Number(f[2]), m_Steuerbetrag: Number(f[3]), m_Steuerschluessel: "", m_Belegnummer1: f[4]}); }
+  return {m_Count: 1, SetFilterOnOffeneBuchStapel: function () { }, Get: function (i) { return i == 0 ? {m_Name: name, AnzahlBuchungen: b.length, GetBuchung: function (j) { return j < b.length ? b[j] : null; }} : null; }};
+}
+function get_SearchFibuWJ(m, j) {
+  if (j != 2026) return null;
+  return {m_Beginn: tag(2026, 1, 1), m_Ende: tag(2026, 12, 31), m_Kontenrahmen: 3,
+    m_Sachkonten: liste([konto("1000", "Kasse", 0, 1), konto("1200", "Bank", 0, 1), konto("3400", "Wareneingang 19% Vorsteuer", 9, 1), konto("4500", "Fahrzeugkosten", 0, 1), konto("4930", "B\u00fcrobedarf", 0, 1), konto("4999", "Unbenutzt", 0, 0), konto("8400", "Erl\u00f6se 19% USt", 3, 1)]),
+    m_Kreditorkonten: liste([konto("70010", "Holz M\u00fcller GmbH", 0, 1), konto("70020", "Aral Tankstelle", 0, 1)]),
+    m_Debitorkonten: liste([konto("10010", "Kundin Beispiel", 0, 1)]),
+    CreateSteuerSlContainer: liste([{m_Nummer: 9, m_Bezeichnung: "VSt 19%", m_ProzentSatz: 19, m_SteuerartText: "Vorsteuer"}, {m_Nummer: 3, m_Bezeichnung: "USt 19%", m_ProzentSatz: 19, m_SteuerartText: "Umsatzsteuer"}]),
+    getBuchungsstapelWJ: stapel()};
+}
+]]></script>
+</component>
+<component id="RwKontenblatt">
+<public>
+<method name="LoadBuchungen"><parameter name="m"/><parameter name="k"/><parameter name="d"/><parameter name="v"/><parameter name="b"/></method>
+<property name="Seek"><get/><parameter name="i"/></property><property name="m_IsABBuchung"><get/></property><property name="IsStornoBuchung"><get/></property>
+<property name="m_Gegenkonto"><get/></property><property name="m_Betrag"><get/></property><property name="m_BelegNr"><get/></property><property name="m_BelegDatum"><get/></property><property name="m_Buchungstext"><get/></property>
+</public>
+<script language="JScript"><![CDATA[
+var zeilen = [], p = 0;
+function LoadBuchungen(m, k, d, v, b) {
+  if (new Date(d).getFullYear() != 2026) throw new Error(-2147467259, "kein Vorjahr");
+  zeilen = k == "70010" ? [["3400", -119, "R-1"], ["3400", -238, "R-2"], ["1200", 119, "R-1"]] : [];
+}
+function get_Seek(i) { p = i; return i < zeilen.length ? 0 : 1; }
+function get_m_IsABBuchung() { return 0; } function get_IsStornoBuchung() { return 0; }
+function get_m_Gegenkonto() { return zeilen[p][0]; } function get_m_Betrag() { return zeilen[p][1]; } function get_m_BelegNr() { return zeilen[p][2]; }
+function get_m_BelegDatum() { return new Date(2026, 4, 3).getVarDate(); } function get_m_Buchungstext() { return "Holz"; }
+]]></script>
+</component>
+<component id="RwBuchungsImport">
+<public>
+<property name="m_SichernUndLoeschen"/><property name="b_AktSumme"/><property name="b_DosFormat"/><property name="b_KontenModus"/><property name="b_AnhaengenAnDefaultStapelname"/>
+<property name="DefaultBuchungsstapelName"/><property name="str_ImportVariante"/><property name="strTreiberName"/><property name="strImportDatei"/>
+<property name="StartImport"><get/><parameter name="m"/><parameter name="d"/></property>
+<property name="AnzahlImportierteBuchungen"><get/></property><property name="m_Abbruchposition"><get/></property><property name="Results"><get/></property>
+<property name="FirstErrorDescription"><get/><parameter name="a"/><parameter name="b"/></property><property name="NextErrorDescription"><get/><parameter name="a"/><parameter name="b"/></property>
+</public>
+<script language="JScript"><![CDATA[
+var m_SichernUndLoeschen = 1, b_AktSumme = 1, b_DosFormat = 1, b_KontenModus = 0, b_AnhaengenAnDefaultStapelname = 1, DefaultBuchungsstapelName = "", str_ImportVariante = "", strTreiberName = "", strImportDatei = "";
+var erg = [], fehler = [], n = 0;
+function get_StartImport(m, d) {
+  if (m_SichernUndLoeschen || b_AktSumme || b_DosFormat || !b_KontenModus || b_AnhaengenAnDefaultStapelname) throw new Error(-1, "falsch eingestellt");
+  if (strTreiberName == "absturz") throw new Error(-1, "Verbindung verloren");
+  if (strTreiberName != "Datev" || str_ImportVariante != "Extension") { fehler = ["Treiber " + strTreiberName + " unbekannt"]; return 1; }
+  var fso = new ActiveXObject("Scripting.FileSystemObject"), z = fso.OpenTextFile(d).ReadAll().split("\r\n"), aus = [DefaultBuchungsstapelName];
+  for (var i = 2; i < z.length; i++) if (z[i]) {
+    var f = z[i].replace(/"/g, "").split(";"), brutto = Number(f[0].replace(",", ".")), satz = f[8] == "9" || f[6] == "3400" || f[7] == "8400" ? 19 : f[8] == "8" ? 7 : 0;
+    aus.push([f[6], f[7], brutto, brutto - brutto / (1 + satz / 100), f[10]].join("|"));
+    erg.push({Status: 0, DatensatzNummer: i + 1});
+  }
+  fso.CreateTextFile(new ActiveXObject("WScript.Shell").ExpandEnvironmentStrings("%NACHBAU_STAPEL%"), true).Write(aus.join("\r\n"));
+  return 0;
+}
+function get_AnzahlImportierteBuchungen() { return erg.length; } function get_m_Abbruchposition() { return 0; }
+function get_Results() { return {Count: erg.length, Item: function (i) { return erg[i]; }}; }
+function get_FirstErrorDescription(a, b) { n = 0; return fehler.length ? fehler[0] : ""; } function get_NextErrorDescription(a, b) { n++; return n < fehler.length ? fehler[n] : ""; }
+]]></script>
+</component>
+</package>
