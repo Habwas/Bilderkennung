@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from steuerakte import ablage, erkennen, gelernt, kategorien, schrift, zeit
+from steuerakte import ablage, erkennen, gelernt, kategorien, logos, schrift, zeit
 from steuerakte.mandant import Mandant, alle, aus_titel, speichern
 
 M = Mandant("Max Mustermann", "Erika Mustermann", ["Lena", "Paul"], ["ING Depot 4711", "Sparkasse Musterstadt"], ["Beispielweg 7"])
@@ -719,6 +719,63 @@ def test_bon_erkennen():
     assert erkennen.bon_datum("05.04.25", "am 05/04/25 14:22") == "05.04.2025"
     assert erkennen.bon_datum("", "Summe 51,92 am 05.04.25") == "05.04.2025" and erkennen.bon_datum("", "05.04.25 06.04.25") == ""
     assert erkennen.laden_pruefen("REWE Markt", "Markt 5") == ("REWE Markt", False)
+
+
+def sparkassen_s(hoehe, farbe="#ee0000", grund="white"):
+    """Nachgezeichnet: Punkt über einem S aus Balken."""
+    b = Image.new("RGB", (138, 180), grund)
+    d = ImageDraw.Draw(b)
+    d.ellipse((46, 0, 92, 46), fill=farbe)
+    d.rounded_rectangle((0, 60, 137, 179), 22, fill=farbe)
+    d.rectangle((32, 92, 137, 106), fill=grund)
+    d.rectangle((0, 133, 106, 147), fill=grund)
+    return b.resize((round(138 * hoehe / 180), hoehe), Image.Resampling.LANCZOS)
+
+
+def brief(zeichen=None):
+    b = Image.new("RGB", (1240, 1754), "white")
+    d = ImageDraw.Draw(b)
+    schrift_ = ImageFont.truetype("arial.ttf", 24)
+    for i in range(12):
+        d.text((120, 300 + i * 40), "Sehr geehrter Herr Mustermann, SOS ÖÄÜ 4711 Höhe der Kapitalerträge", font=schrift_, fill="black")
+    if zeichen:
+        b.paste(zeichen, (950, 60))
+    return b
+
+
+def test_firmenzeichen(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(logos, "_bekannt", None)
+    for hoehe in (55, 80, 130):
+        assert logos.finden(brief(sparkassen_s(hoehe))) == "Sparkasse"
+        assert logos.finden(brief(sparkassen_s(hoehe)).convert("L")) == "Sparkasse"  # Schwarzweiß-Scan
+    rot = Image.new("RGB", (160, 160), "#ee0000")
+    rot.paste(sparkassen_s(110, "white", "#ee0000"), (38, 25))
+    assert logos.finden(brief(rot)) == "Sparkasse"
+    assert logos.finden(brief()) == "" and logos.finden(brief(sparkassen_s(80, "#0044cc"))) == ""  # blau ist es nicht die Sparkasse
+    # Eigenes Zeichen als Bild ablegen
+    stern = Image.new("RGB", (120, 120), "white")
+    ImageDraw.Draw(stern).polygon([(60, 0), (75, 45), (120, 60), (75, 75), (60, 119), (45, 75), (0, 60), (45, 45)], fill="#008040")
+    assert logos.finden(brief(stern)) == ""
+    logos.eigene().mkdir(parents=True)
+    stern.save(logos.eigene() / "Autohaus Stern.png")
+    monkeypatch.setattr(logos, "_bekannt", None)
+    assert logos.finden(brief(stern)) == "Autohaus Stern"
+    monkeypatch.setattr(logos, "_bekannt", None)
+
+
+def test_zeichen_hilft_beim_einordnen(monkeypatch, tmp_path):
+    """Der Name der Bank steht nirgends im Text, nur ihr Zeichen ist zu sehen."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    datei = tmp_path / "scan.png"
+    brief(sparkassen_s(80)).save(datei)
+    monkeypatch.setattr(erkennen.schrift, "lesen", lambda bilder: ["Steuerbescheinigung 2025 vom 05.01.2026 für Max Mustermann, Höhe der Kapitalerträge 12,00 EUR"] * len(bilder))
+    ki, gefragt = KiAttrappe(), []
+    ki.einordnen = lambda text: gefragt.append(text) or {"art": "Steuerbescheinigung", "absender": "", "datum": "05.01.2026", "bereich": "unklar"}
+    ki.logo = lambda bild: pytest.fail("nicht nötig")
+    v = erkennen.erkennen(datei, Mandant("Max Mustermann", konten=["ING DiBa AG, 1234567", "Sparkasse Zwickau, 4711"]), ki)
+    assert gefragt[0].startswith("Logo im Briefkopf: Sparkasse")
+    assert (v.absender, v.kategorie, v.wer, v.hinweise) == ("Sparkasse", "kapital_ertraege", "Sparkasse Zwickau, 4711", [])
 
 
 def test_bon_ausschneiden():
